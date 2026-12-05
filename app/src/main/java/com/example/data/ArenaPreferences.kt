@@ -1,0 +1,232 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.ArenaAccentSource
+import com.example.ui.theme.ArenaBlurLevel
+import com.example.ui.theme.ArenaCornerStep
+import com.example.ui.theme.ArenaMotionSpeed
+import com.example.ui.theme.ArenaThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+
+private val Context.arenaDataStore by preferencesDataStore(name = "anyarena_prefs")
+
+enum class LibraryViewMode { CAROUSEL, GRID, LIST }
+enum class LibrarySortOrder { RECENT, PLAYTIME, AZ, MANUAL }
+
+data class ArenaAppSettings(
+    val themeMode: ArenaThemeMode = ArenaThemeMode.DARK,
+    val accentSource: ArenaAccentSource = ArenaAccentSource.AMBIENT_COVER,
+    val customSeedIndex: Int = 0,
+    val blurLevel: ArenaBlurLevel = ArenaBlurLevel.MEDIUM,
+    val tintStrength: Float = 0.82f,
+    val cornerStep: ArenaCornerStep = ArenaCornerStep.BALANCED,
+    val motionSpeed: ArenaMotionSpeed = ArenaMotionSpeed.NORMAL,
+    val launchAnimationEnabled: Boolean = true,
+    val viewMode: LibraryViewMode = LibraryViewMode.CAROUSEL,
+    val sortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
+    val gaugeBarStyle: Boolean = false,
+    val sidebarRightSide: Boolean = true,
+    val sidebarHandleHeightDp: Int = 96,
+    val sidebarHandleYFraction: Float = 0.35f,
+    val sidebarOpacity: Float = 0.78f,
+    val hudCompactLine: Boolean = true,
+    val hudOpacity: Float = 0.88f,
+    val hudSampleIntervalSec: Int = 1,
+    val maxFloatingWindows: Int = 3,
+    val closeWindowsOnSessionEnd: Boolean = false,
+    val captureFolderUri: String = "/sdcard/Pictures/AnyArena",
+    val captureWatermark: String = "Captured with AnyArena",
+    val captureWatermarkEnabled: Boolean = false,
+    val protectedPackagesCsv: String = "com.android.systemui,moe.shizuku.privileged.api",
+    val latencyEndpoint: String = "1.1.1.1",
+    val permissionOnboardingCompleted: Boolean = false
+)
+
+/**
+ * Crash-safe Snapshot of original device state BEFORE any profile override is applied.
+ * Persisted to DataStore so process death, reboot, task clear, or lost Shizuku binder
+ * can always restore the exact prior state.
+ */
+data class SystemRestoreSnapshot(
+    val hasActiveOverride: Boolean = false,
+    val activeGamePackage: String = "",
+    val activeSessionStartMs: Long = 0L,
+    val originalWmSizeOverride: String = "", // Empty if device had "Physical size" with no override
+    val originalWmDensityOverride: String = "", // Empty if device had "Physical density" with no override
+    val originalAutoBrightnessMode: Int = -1,
+    val originalBrightnessValue: Int = -1,
+    val originalAccelerometerRotation: Int = -1,
+    val originalHeadsUpEnabled: Int = -1,
+    val originalInterruptionFilter: Int = -1,
+    val originalPeakRefreshRate: String = "",
+    val originalMinRefreshRate: String = ""
+)
+
+class ArenaPreferences(private val context: Context) {
+
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val ACCENT_SOURCE = stringPreferencesKey("accent_source")
+        val CUSTOM_SEED_INDEX = intPreferencesKey("custom_seed_index")
+        val BLUR_LEVEL = stringPreferencesKey("blur_level")
+        val TINT_STRENGTH = floatPreferencesKey("tint_strength")
+        val CORNER_STEP = stringPreferencesKey("corner_step")
+        val MOTION_SPEED = stringPreferencesKey("motion_speed")
+        val LAUNCH_ANIM = booleanPreferencesKey("launch_anim")
+        val VIEW_MODE = stringPreferencesKey("view_mode")
+        val SORT_ORDER = stringPreferencesKey("sort_order")
+        val GAUGE_BAR_STYLE = booleanPreferencesKey("gauge_bar_style")
+        val SIDEBAR_RIGHT = booleanPreferencesKey("sidebar_right")
+        val SIDEBAR_HEIGHT = intPreferencesKey("sidebar_height")
+        val SIDEBAR_Y_FRAC = floatPreferencesKey("sidebar_y_frac")
+        val SIDEBAR_OPACITY = floatPreferencesKey("sidebar_opacity")
+        val HUD_COMPACT = booleanPreferencesKey("hud_compact")
+        val HUD_OPACITY = floatPreferencesKey("hud_opacity")
+        val HUD_INTERVAL = intPreferencesKey("hud_interval")
+        val MAX_WINDOWS = intPreferencesKey("max_windows")
+        val CLOSE_WIN_ON_END = booleanPreferencesKey("close_win_on_end")
+        val CAPTURE_FOLDER = stringPreferencesKey("capture_folder")
+        val CAPTURE_WATERMARK = stringPreferencesKey("capture_watermark")
+        val CAPTURE_WATERMARK_ON = booleanPreferencesKey("capture_watermark_on")
+        val PROTECTED_PKGS = stringPreferencesKey("protected_pkgs")
+        val LATENCY_ENDPOINT = stringPreferencesKey("latency_endpoint")
+        val PERM_ONBOARD_DONE = booleanPreferencesKey("perm_onboard_done")
+
+        // SafetyNet snapshot keys
+        val SNAP_ACTIVE = booleanPreferencesKey("snap_active")
+        val SNAP_GAME_PKG = stringPreferencesKey("snap_game_pkg")
+        val SNAP_START_MS = longPreferencesKey("snap_start_ms")
+        val SNAP_WM_SIZE = stringPreferencesKey("snap_wm_size")
+        val SNAP_WM_DENSITY = stringPreferencesKey("snap_wm_density")
+        val SNAP_AUTO_BRIGHT = intPreferencesKey("snap_auto_bright")
+        val SNAP_BRIGHT_VAL = intPreferencesKey("snap_bright_val")
+        val SNAP_ACCEL_ROT = intPreferencesKey("snap_accel_rot")
+        val SNAP_HEADS_UP = intPreferencesKey("snap_heads_up")
+        val SNAP_DND_FILTER = intPreferencesKey("snap_dnd_filter")
+        val SNAP_PEAK_REFRESH = stringPreferencesKey("snap_peak_refresh")
+        val SNAP_MIN_REFRESH = stringPreferencesKey("snap_min_refresh")
+    }
+
+    val settingsFlow: Flow<ArenaAppSettings> = context.arenaDataStore.data.map { prefs ->
+        ArenaAppSettings(
+            themeMode = runCatching { ArenaThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: "DARK") }.getOrDefault(ArenaThemeMode.DARK),
+            accentSource = runCatching { ArenaAccentSource.valueOf(prefs[Keys.ACCENT_SOURCE] ?: "AMBIENT_COVER") }.getOrDefault(ArenaAccentSource.AMBIENT_COVER),
+            customSeedIndex = prefs[Keys.CUSTOM_SEED_INDEX] ?: 0,
+            blurLevel = runCatching { ArenaBlurLevel.valueOf(prefs[Keys.BLUR_LEVEL] ?: "MEDIUM") }.getOrDefault(ArenaBlurLevel.MEDIUM),
+            tintStrength = prefs[Keys.TINT_STRENGTH] ?: 0.82f,
+            cornerStep = runCatching { ArenaCornerStep.valueOf(prefs[Keys.CORNER_STEP] ?: "BALANCED") }.getOrDefault(ArenaCornerStep.BALANCED),
+            motionSpeed = runCatching { ArenaMotionSpeed.valueOf(prefs[Keys.MOTION_SPEED] ?: "NORMAL") }.getOrDefault(ArenaMotionSpeed.NORMAL),
+            launchAnimationEnabled = prefs[Keys.LAUNCH_ANIM] ?: true,
+            viewMode = runCatching { LibraryViewMode.valueOf(prefs[Keys.VIEW_MODE] ?: "CAROUSEL") }.getOrDefault(LibraryViewMode.CAROUSEL),
+            sortOrder = runCatching { LibrarySortOrder.valueOf(prefs[Keys.SORT_ORDER] ?: "RECENT") }.getOrDefault(LibrarySortOrder.RECENT),
+            gaugeBarStyle = prefs[Keys.GAUGE_BAR_STYLE] ?: false,
+            sidebarRightSide = prefs[Keys.SIDEBAR_RIGHT] ?: true,
+            sidebarHandleHeightDp = prefs[Keys.SIDEBAR_HEIGHT] ?: 96,
+            sidebarHandleYFraction = prefs[Keys.SIDEBAR_Y_FRAC] ?: 0.35f,
+            sidebarOpacity = prefs[Keys.SIDEBAR_OPACITY] ?: 0.78f,
+            hudCompactLine = prefs[Keys.HUD_COMPACT] ?: true,
+            hudOpacity = prefs[Keys.HUD_OPACITY] ?: 0.88f,
+            hudSampleIntervalSec = prefs[Keys.HUD_INTERVAL] ?: 1,
+            maxFloatingWindows = prefs[Keys.MAX_WINDOWS] ?: 3,
+            closeWindowsOnSessionEnd = prefs[Keys.CLOSE_WIN_ON_END] ?: false,
+            captureFolderUri = prefs[Keys.CAPTURE_FOLDER] ?: "/sdcard/Pictures/AnyArena",
+            captureWatermark = prefs[Keys.CAPTURE_WATERMARK] ?: "Captured with AnyArena",
+            captureWatermarkEnabled = prefs[Keys.CAPTURE_WATERMARK_ON] ?: false,
+            protectedPackagesCsv = prefs[Keys.PROTECTED_PKGS] ?: "com.android.systemui,moe.shizuku.privileged.api",
+            latencyEndpoint = prefs[Keys.LATENCY_ENDPOINT] ?: "1.1.1.1",
+            permissionOnboardingCompleted = prefs[Keys.PERM_ONBOARD_DONE] ?: false
+        )
+    }
+
+    val snapshotFlow: Flow<SystemRestoreSnapshot> = context.arenaDataStore.data.map { prefs ->
+        mapSnapshot(prefs)
+    }
+
+    suspend fun getSnapshotImmediate(): SystemRestoreSnapshot {
+        return mapSnapshot(context.arenaDataStore.data.first())
+    }
+
+    private fun mapSnapshot(prefs: Preferences): SystemRestoreSnapshot {
+        return SystemRestoreSnapshot(
+            hasActiveOverride = prefs[Keys.SNAP_ACTIVE] ?: false,
+            activeGamePackage = prefs[Keys.SNAP_GAME_PKG] ?: "",
+            activeSessionStartMs = prefs[Keys.SNAP_START_MS] ?: 0L,
+            originalWmSizeOverride = prefs[Keys.SNAP_WM_SIZE] ?: "",
+            originalWmDensityOverride = prefs[Keys.SNAP_WM_DENSITY] ?: "",
+            originalAutoBrightnessMode = prefs[Keys.SNAP_AUTO_BRIGHT] ?: -1,
+            originalBrightnessValue = prefs[Keys.SNAP_BRIGHT_VAL] ?: -1,
+            originalAccelerometerRotation = prefs[Keys.SNAP_ACCEL_ROT] ?: -1,
+            originalHeadsUpEnabled = prefs[Keys.SNAP_HEADS_UP] ?: -1,
+            originalInterruptionFilter = prefs[Keys.SNAP_DND_FILTER] ?: -1,
+            originalPeakRefreshRate = prefs[Keys.SNAP_PEAK_REFRESH] ?: "",
+            originalMinRefreshRate = prefs[Keys.SNAP_MIN_REFRESH] ?: ""
+        )
+    }
+
+    suspend fun saveSnapshot(snapshot: SystemRestoreSnapshot) {
+        context.arenaDataStore.edit { prefs ->
+            prefs[Keys.SNAP_ACTIVE] = snapshot.hasActiveOverride
+            prefs[Keys.SNAP_GAME_PKG] = snapshot.activeGamePackage
+            prefs[Keys.SNAP_START_MS] = snapshot.activeSessionStartMs
+            prefs[Keys.SNAP_WM_SIZE] = snapshot.originalWmSizeOverride
+            prefs[Keys.SNAP_WM_DENSITY] = snapshot.originalWmDensityOverride
+            prefs[Keys.SNAP_AUTO_BRIGHT] = snapshot.originalAutoBrightnessMode
+            prefs[Keys.SNAP_BRIGHT_VAL] = snapshot.originalBrightnessValue
+            prefs[Keys.SNAP_ACCEL_ROT] = snapshot.originalAccelerometerRotation
+            prefs[Keys.SNAP_HEADS_UP] = snapshot.originalHeadsUpEnabled
+            prefs[Keys.SNAP_DND_FILTER] = snapshot.originalInterruptionFilter
+            prefs[Keys.SNAP_PEAK_REFRESH] = snapshot.originalPeakRefreshRate
+            prefs[Keys.SNAP_MIN_REFRESH] = snapshot.originalMinRefreshRate
+        }
+    }
+
+    suspend fun clearSnapshotActiveFlag() {
+        context.arenaDataStore.edit { prefs ->
+            prefs[Keys.SNAP_ACTIVE] = false
+            prefs[Keys.SNAP_GAME_PKG] = ""
+        }
+    }
+
+    suspend fun updateSettings(transform: (ArenaAppSettings) -> ArenaAppSettings) {
+        val current = settingsFlow.first()
+        val updated = transform(current)
+        context.arenaDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = updated.themeMode.name
+            prefs[Keys.ACCENT_SOURCE] = updated.accentSource.name
+            prefs[Keys.CUSTOM_SEED_INDEX] = updated.customSeedIndex
+            prefs[Keys.BLUR_LEVEL] = updated.blurLevel.name
+            prefs[Keys.TINT_STRENGTH] = updated.tintStrength
+            prefs[Keys.CORNER_STEP] = updated.cornerStep.name
+            prefs[Keys.MOTION_SPEED] = updated.motionSpeed.name
+            prefs[Keys.LAUNCH_ANIM] = updated.launchAnimationEnabled
+            prefs[Keys.VIEW_MODE] = updated.viewMode.name
+            prefs[Keys.SORT_ORDER] = updated.sortOrder.name
+            prefs[Keys.GAUGE_BAR_STYLE] = updated.gaugeBarStyle
+            prefs[Keys.SIDEBAR_RIGHT] = updated.sidebarRightSide
+            prefs[Keys.SIDEBAR_HEIGHT] = updated.sidebarHandleHeightDp
+            prefs[Keys.SIDEBAR_Y_FRAC] = updated.sidebarHandleYFraction
+            prefs[Keys.SIDEBAR_OPACITY] = updated.sidebarOpacity
+            prefs[Keys.HUD_COMPACT] = updated.hudCompactLine
+            prefs[Keys.HUD_OPACITY] = updated.hudOpacity
+            prefs[Keys.HUD_INTERVAL] = updated.hudSampleIntervalSec
+            prefs[Keys.MAX_WINDOWS] = updated.maxFloatingWindows
+            prefs[Keys.CLOSE_WIN_ON_END] = updated.closeWindowsOnSessionEnd
+            prefs[Keys.CAPTURE_FOLDER] = updated.captureFolderUri
+            prefs[Keys.CAPTURE_WATERMARK] = updated.captureWatermark
+            prefs[Keys.CAPTURE_WATERMARK_ON] = updated.captureWatermarkEnabled
+            prefs[Keys.PROTECTED_PKGS] = updated.protectedPackagesCsv
+            prefs[Keys.LATENCY_ENDPOINT] = updated.latencyEndpoint
+            prefs[Keys.PERM_ONBOARD_DONE] = updated.permissionOnboardingCompleted
+        }
+    }
+}

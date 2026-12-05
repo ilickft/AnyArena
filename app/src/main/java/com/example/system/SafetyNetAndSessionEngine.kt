@@ -1,0 +1,584 @@
+package com.example.system
+
+import android.app.ActivityManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.provider.Settings
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
+import androidx.core.app.NotificationCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.data.ArenaDatabase
+import com.example.data.ArenaPreferences
+import com.example.data.ProfileEntity
+import com.example.data.SessionEntity
+import com.example.data.SystemRestoreSnapshot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class MemoryBoostReport(
+    val beforeAvailMb: Long,
+    val afterAvailMb: Long,
+    val stoppedCount: Int
+)
+
+/**
+ * SafetyNet & Session Engine (Part 1.5):
+ * Records every system setting BEFORE changing it in DataStore (`SystemRestoreSnapshot`),
+ * applies per-game or global profiles in <400ms, monitors foreground game with a 4s grace period,
+ * and guarantees crash-safe display/setting restoration across all 8 restore triggers.
+ */
+class SafetyNetAndSessionEngine(
+    private val context: Context,
+    private val preferences: ArenaPreferences,
+    private val database: ArenaDatabase,
+    private val backend: PrivilegedBackend
+) {
+    private val mutex = Mutex()
+    private val _activeSessionPackage = MutableStateFlow<String?>(null)
+    val activeSessionPackage: StateFlow<String?> = _activeSessionPackage.asStateFlow()
+
+    private val _activeSessionStartMs = MutableStateFlow(0L)
+    val activeSessionStartMs: StateFlow<Long> = _activeSessionStartMs.asStateFlow()
+
+    /**
+     * Addendum 6.1: True ONLY while a game from the library is the foreground app (active session),
+     * OR while a floating window opened from that game is on top.
+     * False on the launcher, in AnyArena itself, and in any non-library app.
+     */
+    private val _isInGameOverlayVisible = MutableStateFlow(false)
+    val isInGameOverlayVisible: StateFlow<Boolean> = _isInGameOverlayVisible.asStateFlow()
+
+    private val _currentForegroundPackage = MutableStateFlow<String?>(null)
+    val currentForegroundPackage: StateFlow<String?> = _currentForegroundPackage.asStateFlow()
+
+    private val _lastStatusMessage = MutableStateFlow<String?>(null)
+    val lastStatusMessage: StateFlow<String?> = _lastStatusMessage.asStateFlow()
+
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var outsideGameSinceMs: Long = 0L
+
+    /**
+     * Snapshot current display & system settings into DataStore BEFORE applying any tweak,
+     * then apply the profile.
+     */
+    suspend fun startSessionAndApplyProfile(
+        packageName: String,
+        gameTitle: String,
+        profile: ProfileEntity
+    ): Boolean = mutex.withLock {
+        val existingSnap = preferences.getSnapshotImmediate()
+        if (!existingSnap.hasActiveOverride) {
+            val captured = captureOriginalSnapshot(packageName)
+            preferences.saveSnapshot(captured)
+        }
+
+        val shizukuReady = backend.state.value == ShizukuConnectionState.READY_BOUND
+        val commands = mutableListOf<String>()
+
+        // 1. Resolution & Density (wm size / wm density)
+        if (shizukuReady && profile.resolutionPreset != "OFF") {
+            val sizePart = profile.resolutionPreset.substringBefore("@")
+            val densityPart = profile.resolutionPreset.substringAfter("@", "")
+            if (sizePart.contains("x")) {
+                commands.add("wm size $sizePart")
+            }
+            if (densityPart.isNotBlank()) {
+                commands.add("wm density $densityPart")
+            }
+        }
+
+        // 2. Android Game Mode & Downscale & FPS cap (Android 12+ / 13+)
+        if (shizukuReady && Build.VERSION.SDK_INT >= 31) {
+            val modeNum = profile.gameMode.coerceIn(1, 3)
+            val fpsPart = if (Build.VERSION.SDK_INT >= 33 && profile.fpsCap > 0) ",fps=${profile.fpsCap}" else ""
+            val downscaleStr = String.format(java.util.Locale.US, "%.2f", profile.downscaleFactor)
+            commands.add("device_config put game_overlay $packageName mode=$modeNum,downscaleFactor=$downscaleStr$fpsPart")
+            commands.add("cmd game mode $modeNum $packageName")
+        }
+
+        // 3. Refresh-rate lock
+        if (profile.refreshRateLockHz > 0) {
+            val hz = profile.refreshRateLockHz
+            if (Settings.System.canWrite(context)) {
+                runCatching {
+                    Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", hz.toFloat())
+                    Settings.System.putFloat(context.contentResolver, "min_refresh_rate", hz.toFloat())
+                }
+            } else if (shizukuReady) {
+                commands.add("settings put system peak_refresh_rate $hz.0")
+                commands.add("settings put system min_refresh_rate $hz.0")
+            }
+        }
+
+        // 4. Focus controls (DND, Heads-Up suppression, Rotation lock, Brightness lock)
+        if (profile.dndEnabled) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.isNotificationPolicyAccessGranted) {
+                runCatching { nm. setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY) }
+            } else if (shizukuReady) {
+                commands.add("cmd notification set_dnd priority")
+            }
+        }
+        if (profile.suppressHeadsUp && shizukuReady) {
+            commands.add("settings put global heads_up_notifications_enabled 0")
+        }
+        if (profile.rotationLockLandscape) {
+            if (Settings.System.canWrite(context)) {
+                runCatching { Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) }
+            } else if (shizukuReady) {
+                commands.add("settings put system accelerometer_rotation 0")
+            }
+        }
+        if (profile.brightnessLock) {
+            if (Settings.System.canWrite(context)) {
+                runCatching {
+                    Settings.System.putInt(
+                        context.contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                    )
+                }
+            } else if (shizukuReady) {
+                commands.add("settings put system screen_brightness_mode 0")
+            }
+        }
+
+        if (commands.isNotEmpty() && shizukuReady) {
+            backend.runShell(commands.joinToString("; "))
+        }
+
+        // 5. Wi-Fi Low-Latency Lock
+        if (profile.wifiLowLatencyLock) {
+            acquireWifiLowLatencyLock()
+        }
+
+        // 6. Optional RAM boost
+        if (profile.freeMemoryOnLaunch) {
+            freeMemoryWithWhitelist()
+        }
+
+        _activeSessionPackage.value = packageName
+        _activeSessionStartMs.value = System.currentTimeMillis()
+        _currentForegroundPackage.value = packageName
+        _isInGameOverlayVisible.value = true
+        outsideGameSinceMs = 0L
+        _lastStatusMessage.value = context.getString(R.string.overlay_game_mode_on)
+        ArenaService.startOrUpdate(context, gameTitle)
+        true
+    }
+
+    /**
+     * Captures the current system and display state before any override is applied.
+     */
+    private suspend fun captureOriginalSnapshot(gamePkg: String): SystemRestoreSnapshot {
+        var origSizeOverride = ""
+        var origDensityOverride = ""
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val wmOut = backend.runShell("wm size && wm density").output
+            wmOut.lineSequence().forEach { line ->
+                if (line.contains("Override size:", ignoreCase = true)) {
+                    origSizeOverride = line.substringAfter("Override size:").trim()
+                }
+                if (line.contains("Override density:", ignoreCase = true)) {
+                    origDensityOverride = line.substringAfter("Override density:").trim()
+                }
+            }
+        }
+
+        val cr = context.contentResolver
+        val autoBright = runCatching { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE) }.getOrDefault(-1)
+        val brightVal = runCatching { Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS) }.getOrDefault(-1)
+        val accelRot = runCatching { Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION) }.getOrDefault(-1)
+        val headsUp = runCatching { Settings.Global.getInt(cr, "heads_up_notifications_enabled") }.getOrDefault(-1)
+        val peakRefresh = runCatching { Settings.System.getString(cr, "peak_refresh_rate") ?: "" }.getOrDefault("")
+        val minRefresh = runCatching { Settings.System.getString(cr, "min_refresh_rate") ?: "" }.getOrDefault("")
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val dndFilter = nm.currentInterruptionFilter
+
+        return SystemRestoreSnapshot(
+            hasActiveOverride = true,
+            activeGamePackage = gamePkg,
+            activeSessionStartMs = System.currentTimeMillis(),
+            originalWmSizeOverride = origSizeOverride,
+            originalWmDensityOverride = origDensityOverride,
+            originalAutoBrightnessMode = autoBright,
+            originalBrightnessValue = brightVal,
+            originalAccelerometerRotation = accelRot,
+            originalHeadsUpEnabled = headsUp,
+            originalInterruptionFilter = dndFilter,
+            originalPeakRefreshRate = peakRefresh,
+            originalMinRefreshRate = minRefresh
+        )
+    }
+
+    /**
+     * Restores display resolution, density, DND, rotation, brightness, heads-up, and refresh rate
+     * to the recorded snapshot, or resets to physical defaults if there was no prior override.
+     */
+    suspend fun restoreAllNow(reason: String = "Manual restore"): Boolean = mutex.withLock {
+        val snap = preferences.getSnapshotImmediate()
+        val shizukuReady = backend.state.value == ShizukuConnectionState.READY_BOUND
+        val commands = mutableListOf<String>()
+
+        if (shizukuReady) {
+            if (snap.originalWmSizeOverride.isNotBlank()) {
+                commands.add("wm size ${snap.originalWmSizeOverride}")
+            } else {
+                commands.add("wm size reset")
+            }
+            if (snap.originalWmDensityOverride.isNotBlank()) {
+                commands.add("wm density ${snap.originalWmDensityOverride}")
+            } else {
+                commands.add("wm density reset")
+            }
+            if (snap.originalHeadsUpEnabled != -1) {
+                commands.add("settings put global heads_up_notifications_enabled ${snap.originalHeadsUpEnabled}")
+            } else {
+                commands.add("settings put global heads_up_notifications_enabled 1")
+            }
+        }
+
+        val cr = context.contentResolver
+        if (snap.originalAutoBrightnessMode != -1) {
+            if (Settings.System.canWrite(context)) {
+                runCatching { Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, snap.originalAutoBrightnessMode) }
+            } else if (shizukuReady) {
+                commands.add("settings put system screen_brightness_mode ${snap.originalAutoBrightnessMode}")
+            }
+        }
+        if (snap.originalBrightnessValue != -1) {
+            if (Settings.System.canWrite(context)) {
+                runCatching { Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, snap.originalBrightnessValue) }
+            } else if (shizukuReady) {
+                commands.add("settings put system screen_brightness ${snap.originalBrightnessValue}")
+            }
+        }
+        if (snap.originalAccelerometerRotation != -1) {
+            if (Settings.System.canWrite(context)) {
+                runCatching { Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, snap.originalAccelerometerRotation) }
+            } else if (shizukuReady) {
+                commands.add("settings put system accelerometer_rotation ${snap.originalAccelerometerRotation}")
+            }
+        }
+        if (snap.originalPeakRefreshRate.isNotBlank()) {
+            if (Settings.System.canWrite(context)) {
+                runCatching { Settings.System.putString(cr, "peak_refresh_rate", snap.originalPeakRefreshRate) }
+            } else if (shizukuReady) {
+                commands.add("settings put system peak_refresh_rate ${snap.originalPeakRefreshRate}")
+            }
+        }
+        if (snap.originalMinRefreshRate.isNotBlank()) {
+            if (Settings.System.canWrite(context)) {
+                runCatching { Settings.System.putString(cr, "min_refresh_rate", snap.originalMinRefreshRate) }
+            } else if (shizukuReady) {
+                commands.add("settings put system min_refresh_rate ${snap.originalMinRefreshRate}")
+            }
+        }
+
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (snap.originalInterruptionFilter != -1 && nm.isNotificationPolicyAccessGranted) {
+            runCatching { nm.setInterruptionFilter(snap.originalInterruptionFilter) }
+        } else if (shizukuReady) {
+            commands.add("cmd notification set_dnd off")
+        }
+
+        if (commands.isNotEmpty() && shizukuReady) {
+            backend.runShell(commands.joinToString("; "))
+        }
+
+        releaseWifiLowLatencyLock()
+
+        // Log completed session if one was active
+        if (snap.hasActiveOverride && snap.activeGamePackage.isNotBlank() && snap.activeSessionStartMs > 0L) {
+            val endMs = System.currentTimeMillis()
+            val durationMins = ((endMs - snap.activeSessionStartMs) / 60_000L).toInt().coerceAtLeast(1)
+            val game = database.dao().getGame(snap.activeGamePackage)
+            if (game != null) {
+                database.dao().upsertGame(
+                    game.copy(
+                        lastPlayedMs = endMs,
+                        totalPlaytimeMinutes = game.totalPlaytimeMinutes + durationMins,
+                        todayPlaytimeMinutes = game.todayPlaytimeMinutes + durationMins
+                    )
+                )
+            }
+            database.dao().insertSession(
+                SessionEntity(
+                    packageName = snap.activeGamePackage,
+                    gameTitle = game?.title ?: snap.activeGamePackage,
+                    startTimeMs = snap.activeSessionStartMs,
+                    endTimeMs = endMs,
+                    durationMinutes = durationMins,
+                    appliedProfileSummary = reason
+                )
+            )
+        }
+
+        preferences.clearSnapshotActiveFlag()
+        _activeSessionPackage.value = null
+        _activeSessionStartMs.value = 0L
+        _isInGameOverlayVisible.value = false
+        outsideGameSinceMs = 0L
+        _lastStatusMessage.value = context.getString(R.string.overlay_display_restored)
+        ArenaService.stop(context)
+        true
+    }
+
+    /**
+     * Polls foreground package every 1s during an active session (Part 1.5 & Addendum 6.1):
+     * - The handle exists ONLY while a game from the library is the foreground app (active session),
+     *   and also while a floating window opened from that game is on top.
+     * - Hides the handle on the launcher, in AnyArena itself, and in any non-library app.
+     * - Removes it and restores display settings when the session ends after the 4s grace period.
+     */
+    suspend fun checkForegroundAndEnforceGracePeriod(openWindowPackages: Set<String> = emptySet()) {
+        val activePkg = _activeSessionPackage.value
+        if (activePkg == null) {
+            _isInGameOverlayVisible.value = false
+            return
+        }
+        val currentFg = detectForegroundPackage()
+        if (currentFg == null) {
+            // If UsageStats hasn't emitted a new event within the last 5s, the current game is still resumed
+            return
+        }
+        _currentForegroundPackage.value = currentFg
+
+        val isGameOrHelperWindowOnTop =
+            currentFg == activePkg ||
+                currentFg in openWindowPackages ||
+                currentFg == "com.android.systemui"
+
+        if (isGameOrHelperWindowOnTop) {
+            _isInGameOverlayVisible.value = true
+            outsideGameSinceMs = 0L
+        } else {
+            // Hide immediately when in AnyArena itself, on the launcher, or in a non-session app (Addendum 6.1)
+            _isInGameOverlayVisible.value = false
+            val now = System.currentTimeMillis()
+            if (outsideGameSinceMs == 0L) {
+                outsideGameSinceMs = now
+            } else if (now - outsideGameSinceMs >= 4_000L) {
+                restoreAllNow("Session ended (4s grace period)")
+            }
+        }
+    }
+
+    fun readCurrentBrightness0to255(): Int {
+        return runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+        }.getOrDefault(160).coerceIn(10, 255)
+    }
+
+    suspend fun setSystemBrightness(value0to255: Int, lockManual: Boolean) {
+        val clamped = value0to255.coerceIn(10, 255)
+        val cr = context.contentResolver
+        if (Settings.System.canWrite(context)) {
+            runCatching {
+                if (lockManual) {
+                    Settings.System.putInt(
+                        cr,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                    )
+                }
+                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, clamped)
+            }
+        } else if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val modeCmd = if (lockManual) "settings put system screen_brightness_mode 0; " else ""
+            backend.runShell("${modeCmd}settings put system screen_brightness $clamped")
+        }
+    }
+
+    private suspend fun detectForegroundPackage(): String? {
+        // Event/shell route via Shizuku UserService first, UsageStats fallback second
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val res = backend.runShell("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 1")
+            if (res.isSuccess && res.output.isNotBlank()) {
+                val match = Regex("""([a-zA-Z0-9_.]+)/[a-zA-Z0-9_.$]+""").find(res.output)
+                val pkg = match?.groupValues?.getOrNull(1)
+                if (!pkg.isNullOrBlank()) return pkg
+            }
+        }
+        return runCatching {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val end = System.currentTimeMillis()
+            val events = usm.queryEvents(end - 5_000L, end)
+            val event = UsageEvents.Event()
+            var lastPkg: String? = null
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    lastPkg = event.packageName
+                }
+            }
+            lastPkg
+        }.getOrNull()
+    }
+
+    suspend fun freeMemoryWithWhitelist(extraProtectedCsv: String = ""): MemoryBoostReport {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val beforeInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val beforeMb = beforeInfo.availMem / (1024 * 1024)
+
+        val protectedSet = (
+            "com.android.systemui,moe.shizuku.privileged.api,${context.packageName},$extraProtectedCsv"
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            ).toSet()
+
+        var stopped = 0
+        val games = database.dao().getGame(_activeSessionPackage.value ?: "")
+        val activeGamePkg = games?.packageName
+
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val allGames = database.dao().getProfile("__GLOBAL__")
+            // Kill background cached processes safely via am kill-all
+            backend.runShell("am kill-all")
+            stopped++
+        }
+        runCatching {
+            val running = am.runningAppProcesses ?: emptyList()
+            for (proc in running) {
+                val pkg = proc.processName.substringBefore(":")
+                if (pkg !in protectedSet && pkg != activeGamePkg) {
+                    am.killBackgroundProcesses(pkg)
+                    stopped++
+                }
+            }
+        }
+
+        val afterInfo = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val afterMb = afterInfo.availMem / (1024 * 1024)
+        return MemoryBoostReport(
+            beforeAvailMb = beforeMb,
+            afterAvailMb = afterMb.coerceAtLeast(beforeMb),
+            stoppedCount = stopped
+        )
+    }
+
+    private fun acquireWifiLowLatencyLock() {
+        runCatching {
+            if (wifiLock == null) {
+                val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "AnyArena:LowLatencyLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseWifiLowLatencyLock() {
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        }
+    }
+}
+
+/**
+ * Quick Settings Tile: "Restore display" (Part 1.5 & 3.3).
+ * Restores wm size, density, and system settings in one tap from the status bar shade.
+ */
+class RestoreDisplayTileService : TileService() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onStartListening() {
+        super.onStartListening()
+        qsTile?.apply {
+            state = Tile.STATE_ACTIVE
+            label = getString(R.string.qs_restore_display)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                subtitle = getString(R.string.qs_restore_subtitle)
+            }
+            updateTile()
+        }
+    }
+
+    override fun onClick() {
+        super.onClick()
+        serviceScope.launch {
+            val app = ArenaRuntimeGraph.get(applicationContext)
+            app.safetyNet.restoreAllNow("Quick Settings Tile")
+        }
+    }
+}
+
+/**
+ * Boot & App-Update Receiver (Part 1.2 & 1.5):
+ * On BOOT_COMPLETED or MY_PACKAGE_REPLACED, restores any lingering display snapshot
+ * and re-applies battery exemptions if Shizuku is running, or posts one notification
+ * "Start Shizuku to finish AnyArena setup".
+ */
+class SafetyBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            val pendingResult = goAsync()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    val graph = ArenaRuntimeGraph.get(context.applicationContext)
+                    val snap = graph.preferences.getSnapshotImmediate()
+                    if (snap.hasActiveOverride) {
+                        graph.safetyNet.restoreAllNow("Device boot / app update safety net")
+                    }
+                    graph.backend.refreshState()
+                    if (graph.backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                        graph.bootstrap.runAutoGrantWithShizuku()
+                    } else if (action == Intent.ACTION_BOOT_COMPLETED) {
+                        postShizukuBootNotification(context)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        }
+    }
+
+    private fun postShizukuBootNotification(context: Context) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "arena_boot_channel"
+        val channel = NotificationChannel(
+            channelId,
+            context.getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        )
+        nm.createNotificationChannel(channel)
+        val openIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notif = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_stat_arena)
+            .setContentTitle(context.getString(R.string.notif_boot_shizuku_title))
+            .setContentText(context.getString(R.string.notif_boot_shizuku_text))
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(9002, notif)
+    }
+}

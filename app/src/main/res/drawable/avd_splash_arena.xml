@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="108dp"
+            android:height="108dp"
+            android:viewportWidth="108"
+            android:viewportHeight="108">
+            <path
+                android:name="arena_ring"
+                android:strokeColor="#FF22D3EE"
+                android:strokeWidth="5"
+                android:strokeLineCap="round"
+                android:trimPathEnd="1"
+                android:pathData="M41,73 A24,24 0 1,1 67,73" />
+            <path
+                android:name="arena_chevron"
+                android:fillColor="#FFF8FAFC"
+                android:pathData="M54,28 L37,75 L44,75 L54,45 L64,75 L71,75 Z" />
+        </vector>
+    </aapt:attr>
+    <target android:name="arena_ring">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="450"
+                android:propertyName="trimPathEnd"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+</animated-vector>

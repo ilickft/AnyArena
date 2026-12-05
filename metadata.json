@@ -1,0 +1,6 @@
+{
+  "name": "AnyArena",
+  "description": "Landscape Game Turbo hub with Shizuku UserService display profiles, edge sidebar, HUD gauges, and floating windows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,240 @@
+package com.example.system
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.IBinder
+import android.os.Process
+import androidx.annotation.Keep
+import com.example.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import rikka.shizuku.Shizuku
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import kotlin.system.exitProcess
+
+/**
+ * Shizuku UserService implementation running in the privileged shell process (UID 2000).
+ * Notice: ProcessBuilder is executed INSIDE the Shizuku UserService remote process,
+ * NOT via the deprecated Shizuku.newProcess API.
+ */
+@Keep
+class PrivilegedUserService @Keep constructor() : IPrivilegedService.Stub() {
+
+    @Keep
+    constructor(context: Context) : this()
+
+    override fun getUid(): Int = Process.myUid()
+
+    override fun executeCommand(command: String): String {
+        return try {
+            val process = ProcessBuilder("sh", "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            val output = StringBuilder()
+            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+                var line: String? = reader.readLine()
+                while (line != null) {
+                    output.append(line).append('\n')
+                    line = reader.readLine()
+                }
+            }
+            val exitCode = process.waitFor()
+            "EXIT:$exitCode\n${output.toString().trim()}"
+        } catch (t: Throwable) {
+            "EXIT:-1\nERROR:${t.message}"
+        }
+    }
+
+    override fun readFileLine(path: String): String {
+        return try {
+            val file = File(path)
+            if (file.exists() && file.canRead()) {
+                file.useLines { it.firstOrNull() ?: "" }
+            } else {
+                ""
+            }
+        } catch (t: Throwable) {
+            ""
+        }
+    }
+
+    override fun destroy() {
+        exitProcess(0)
+    }
+}
+
+enum class ShizukuConnectionState {
+    NOT_INSTALLED,
+    INSTALLED_NOT_RUNNING,
+    RUNNING_PERMISSION_NEEDED,
+    READY_BOUND
+}
+
+data class ShellCommandResult(
+    val exitCode: Int,
+    val output: String
+) {
+    val isSuccess: Boolean get() = exitCode == 0
+}
+
+interface PrivilegedBackend {
+    val state: StateFlow<ShizukuConnectionState>
+    fun refreshState()
+    fun requestPermission(requestCode: Int = 1001)
+    suspend fun runShell(command: String): ShellCommandResult
+    suspend fun readPrivilegedLine(path: String): String
+}
+
+class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend {
+
+    private val _state = MutableStateFlow(ShizukuConnectionState.NOT_INSTALLED)
+    override val state: StateFlow<ShizukuConnectionState> = _state.asStateFlow()
+
+    @Volatile
+    private var userService: IPrivilegedService? = null
+
+    var onBinderReadyCallback: (() -> Unit)? = null
+    var onBinderLostCallback: (() -> Unit)? = null
+
+    private val userServiceArgs = Shizuku.UserServiceArgs(
+        ComponentName(context.packageName, PrivilegedUserService::class.java.name)
+    )
+        .daemon(false)
+        .processNameSuffix("arena_privileged")
+        .debuggable(BuildConfig.DEBUG)
+        .version(BuildConfig.VERSION_CODE)
+
+    private val serviceConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            if (binder != null && binder.pingBinder()) {
+                userService = IPrivilegedService.Stub.asInterface(binder)
+                _state.value = ShizukuConnectionState.READY_BOUND
+                onBinderReadyCallback?.invoke()
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            userService = null
+            refreshState()
+            onBinderLostCallback?.invoke()
+        }
+    }
+
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
+        refreshState()
+    }
+
+    private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        userService = null
+        refreshState()
+        onBinderLostCallback?.invoke()
+    }
+
+    private val requestPermissionResultListener =
+        Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                bindUserService()
+            } else {
+                refreshState()
+            }
+        }
+
+    init {
+        runCatching {
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+            Shizuku.addRequestPermissionResultListener(requestPermissionResultListener)
+        }
+        refreshState()
+    }
+
+    override fun refreshState() {
+        val shizukuInstalled = isShizukuPackageInstalled()
+        try {
+            if (!Shizuku.pingBinder()) {
+                _state.value = if (shizukuInstalled) {
+                    ShizukuConnectionState.INSTALLED_NOT_RUNNING
+                } else {
+                    ShizukuConnectionState.NOT_INSTALLED
+                }
+                return
+            }
+            if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                if (userService != null) {
+                    _state.value = ShizukuConnectionState.READY_BOUND
+                } else {
+                    bindUserService()
+                }
+            } else {
+                _state.value = ShizukuConnectionState.RUNNING_PERMISSION_NEEDED
+            }
+        } catch (t: Throwable) {
+            _state.value = if (shizukuInstalled) {
+                ShizukuConnectionState.INSTALLED_NOT_RUNNING
+            } else {
+                ShizukuConnectionState.NOT_INSTALLED
+            }
+        }
+    }
+
+    private fun isShizukuPackageInstalled(): Boolean {
+        return try {
+            context.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun bindUserService() {
+        try {
+            Shizuku.bindUserService(userServiceArgs, serviceConnection)
+        } catch (t: Throwable) {
+            _state.value = ShizukuConnectionState.RUNNING_PERMISSION_NEEDED
+        }
+    }
+
+    override fun requestPermission(requestCode: Int) {
+        try {
+            if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                Shizuku.requestPermission(requestCode)
+            } else {
+                refreshState()
+            }
+        } catch (_: Throwable) {
+            refreshState()
+        }
+    }
+
+    override suspend fun runShell(command: String): ShellCommandResult = withContext(Dispatchers.IO) {
+        val svc = userService
+        if (svc == null) {
+            return@withContext ShellCommandResult(-1, "Shizuku UserService not bound")
+        }
+        try {
+            val raw = svc.executeCommand(command)
+            val firstNewline = raw.indexOf('\n')
+            if (raw.startsWith("EXIT:") && firstNewline > 5) {
+                val code = raw.substring(5, firstNewline).toIntOrNull() ?: -1
+                val body = raw.substring(firstNewline + 1)
+                ShellCommandResult(code, body)
+            } else {
+                ShellCommandResult(0, raw)
+            }
+        } catch (t: Throwable) {
+            ShellCommandResult(-1, t.message ?: "IPC failure")
+        }
+    }
+
+    override suspend fun readPrivilegedLine(path: String): String = withContext(Dispatchers.IO) {
+        val svc = userService ?: return@withContext ""
+        runCatching { svc.readFileLine(path) }.getOrDefault("")
+    }
+}

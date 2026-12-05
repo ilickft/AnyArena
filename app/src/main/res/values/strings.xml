@@ -1,0 +1,192 @@
+<resources>
+    <string name="app_name">AnyArena</string>
+    <string name="brand_tagline">Precision Game Hub &amp; Display Engine</string>
+    <string name="qs_restore_display">Restore display</string>
+    <string name="qs_restore_subtitle">Reset wm size &amp; density</string>
+
+    <!-- Intro & Launch -->
+    <string name="intro_skip_hint">Tap anywhere to skip</string>
+    <string name="bootstrap_title">Setting up permissions</string>
+    <string name="bootstrap_subtitle">Auto-granting &amp; verifying via Shizuku UserService</string>
+    <string name="bootstrap_timeout_notice">Some permissions need manual approval</string>
+
+    <!-- Permission Bootstrap Items -->
+    <string name="perm_page_title">System Permissions &amp; Shizuku</string>
+    <string name="perm_page_subtitle">Grant required items or start Shizuku for automatic setup</string>
+    <string name="perm_continue">Continue to Arena</string>
+    <string name="perm_read_only_mode">Continue in Read-Only Mode</string>
+    <string name="perm_grant_btn">Grant</string>
+    <string name="perm_granted">Granted</string>
+    <string name="perm_needed_required">Required</string>
+    <string name="perm_needed_optional">Optional</string>
+    <string name="perm_auto_grant_now">Auto-Grant with Shizuku</string>
+    <string name="perm_shizuku_title">Shizuku UserService (Shell Backend)</string>
+    <string name="perm_shizuku_missing">Not installed — install Shizuku for display resolution, Game Mode &amp; freeform tweaks</string>
+    <string name="perm_shizuku_stopped">Installed, not running — start via Wireless Debugging (Android 11+, no PC needed)</string>
+    <string name="perm_shizuku_unapproved">Running — tap Grant to approve AnyArena shell binder</string>
+    <string name="perm_shizuku_ready">Connected via UserService AIDL (shell identity verified)</string>
+    <string name="perm_shizuku_reboot_note">Note: Non-root devices must restart Shizuku via Wireless Debugging after each device reboot.</string>
+    <string name="perm_wireless_debug_btn">Wireless Debugging</string>
+    <string name="perm_open_shizuku_btn">Open Shizuku</string>
+
+    <string name="perm_notifications_title">Notifications</string>
+    <string name="perm_notifications_desc">Required for foreground session safety net and one-tap display restore</string>
+    <string name="perm_overlay_title">Display Over Other Apps</string>
+    <string name="perm_overlay_desc">Required for in-game edge sidebar, live HUD gauges, and window chrome</string>
+    <string name="perm_usage_title">Usage Access</string>
+    <string name="perm_usage_desc">Required for foreground game detection and accurate playtime stats</string>
+    <string name="perm_settings_title">Modify System Settings</string>
+    <string name="perm_settings_desc">Allows brightness lock, rotation lock, and refresh rate control</string>
+    <string name="perm_secure_title">Write Secure Settings</string>
+    <string name="perm_secure_desc">Granted via Shizuku for heads-up suppression and freeform window support</string>
+    <string name="perm_dnd_title">Do Not Disturb Access</string>
+    <string name="perm_dnd_desc">Silences calls and alerts automatically during active game sessions</string>
+    <string name="perm_battery_title">Unrestricted Battery</string>
+    <string name="perm_battery_desc">Keeps session watcher and display restore alive while gaming</string>
+
+    <!-- Top Strip & Gauges -->
+    <string name="gauge_cpu">CPU</string>
+    <string name="gauge_gpu">GPU</string>
+    <string name="gauge_ram">RAM</string>
+    <string name="gauge_storage">ROM</string>
+    <string name="metric_unavailable">N/A</string>
+    <string name="top_windows_btn">Windows</string>
+    <string name="top_tools_btn">Toolbox</string>
+    <string name="top_restore_btn">Restore display</string>
+    <string name="top_add_game_cd">Add or manage games</string>
+    <string name="top_settings_cd">Open settings</string>
+    <string name="top_view_mode_cd">Switch library view</string>
+    <string name="top_sort_cd">Sort library</string>
+
+    <!-- Library & Carousel -->
+    <string name="play_btn">Play</string>
+    <string name="resume_btn">Resume</string>
+    <string name="profile_btn_cd">Configure game profile</string>
+    <string name="cover_btn_cd">Pick custom 16:10 cover</string>
+    <string name="playtime_today_fmt">Today: %1$s</string>
+    <string name="playtime_total_fmt">Total: %1$s</string>
+    <string name="empty_no_games_title">No games in your arena yet</string>
+    <string name="empty_no_games_sub">Tap + to add any installed game or app, or load built-in system packages</string>
+    <string name="empty_add_apps_btn">Add Installed Apps</string>
+    <string name="sort_recent">Recent</string>
+    <string name="sort_playtime">Playtime</string>
+    <string name="sort_az">A to Z</string>
+    <string name="sort_manual">Manual Order</string>
+    <string name="view_carousel">Carousel</string>
+    <string name="view_grid">Grid</string>
+    <string name="view_list">List</string>
+
+    <!-- Profile Sheet -->
+    <string name="profile_sheet_title">Game Profile</string>
+    <string name="profile_global_title">Global Default Profile</string>
+    <string name="profile_use_global">Use Global Defaults</string>
+    <string name="profile_custom_override">Custom Per-Game Override</string>
+    <string name="profile_resolution_label">Display Resolution &amp; Density</string>
+    <string name="profile_res_off">Native (No change)</string>
+    <string name="profile_res_1440">1440x3200 @ 280 dpi (Arena Sharp)</string>
+    <string name="profile_res_1080">1080x2400 @ 320 dpi (Balanced)</string>
+    <string name="profile_res_900">900x2000 @ 260 dpi (Esports FPS)</string>
+    <string name="profile_res_720">720x1600 @ 240 dpi (Battery Saver)</string>
+    <string name="profile_perf_mode_label">Android Game Mode</string>
+    <string name="perf_standard">Standard</string>
+    <string name="perf_performance">Performance</string>
+    <string name="perf_battery">Battery</string>
+    <string name="profile_downscale_label">Game Overlay Downscale</string>
+    <string name="profile_fps_cap_label">FPS Cap (Android 13+)</string>
+    <string name="profile_refresh_rate_label">Refresh Rate Lock</string>
+    <string name="profile_focus_section">Focus &amp; Guard</string>
+    <string name="profile_dnd_toggle">Auto Do Not Disturb</string>
+    <string name="profile_headsup_toggle">Suppress Heads-Up Alerts</string>
+    <string name="profile_rotation_toggle">Lock Landscape Rotation</string>
+    <string name="profile_brightness_toggle">Lock Brightness (Auto-Brightness Off)</string>
+    <string name="profile_touch_guard_toggle">Edge Touch Guard (Experimental)</string>
+    <string name="profile_memory_toggle">Free RAM on Launch</string>
+    <string name="profile_wifi_low_latency">Wi-Fi Low-Latency Lock</string>
+    <string name="profile_sidebar_toggle">Enable In-Game Edge Sidebar</string>
+    <string name="profile_hud_toggle">Show Live Performance HUD</string>
+    <string name="profile_pick_cover">Pick 16:10 Cover Image</string>
+    <string name="profile_reset_cover">Reset to Generated Cover</string>
+    <string name="profile_apply_now">Apply &amp; Test Profile Now</string>
+
+    <!-- In-Game Sidebar & Overlay -->
+    <string name="overlay_game_mode_on">Game mode on</string>
+    <string name="overlay_display_restored">Display &amp; system settings restored</string>
+    <string name="sidebar_title">AnyArena Turbo</string>
+    <string name="sidebar_group_perf">Performance</string>
+    <string name="sidebar_group_focus">Focus</string>
+    <string name="sidebar_group_tools">Tools</string>
+    <string name="sidebar_group_windows">Windows</string>
+    <string name="sidebar_group_safety">Safety</string>
+    <string name="sidebar_restore_now">Restore display now</string>
+    <string name="sidebar_screenshot">Screenshot (screencap)</string>
+    <string name="sidebar_record">Screen Record</string>
+    <string name="sidebar_hud_toggle">Live HUD</string>
+    <string name="sidebar_notes_toggle">Floating Notes</string>
+    <string name="sidebar_stopwatch_toggle">Stopwatch &amp; Timer</string>
+    <string name="sidebar_free_memory">Free Memory</string>
+    <string name="sidebar_preview_btn">Toggle Sidebar Preview</string>
+
+    <!-- Taskbar Floating Windows -->
+    <string name="windows_tray_title">Floating Windows (Taskbar)</string>
+    <string name="windows_search_hint">Search installed apps...</string>
+    <string name="windows_pinned">Pinned</string>
+    <string name="windows_recent">Recent</string>
+    <string name="windows_all">All Apps</string>
+    <string name="windows_enable_freeform">Enable Freeform Support (Shizuku)</string>
+    <string name="windows_freeform_status_on">Freeform Windowing Active (Mode 5 + Custom Chrome)</string>
+    <string name="windows_freeform_status_fallback">Freeform unavailable — using Split-Screen / Overlay Chrome fallback</string>
+    <string name="windows_snap_left">Left Half</string>
+    <string name="windows_snap_right">Right Half</string>
+    <string name="windows_snap_center">Centre</string>
+    <string name="windows_snap_corner">Top-Right Corner</string>
+    <string name="windows_limit_reached">Maximum open floating windows (3) reached</string>
+
+    <!-- Tools & Stats -->
+    <string name="tools_sheet_title">Arena Toolbox &amp; Telemetry</string>
+    <string name="tool_tab_stats">Playtime Stats</string>
+    <string name="tool_tab_notes">Game Notes</string>
+    <string name="tool_tab_timer">Stopwatch</string>
+    <string name="tool_tab_memory">Memory Boost</string>
+    <string name="tool_tab_latency">Latency Probe</string>
+    <string name="tools_notes_title">Game Notes</string>
+    <string name="tools_notes_hint">Write reminders, build codes, or boss timings for this game...</string>
+    <string name="tools_stopwatch_title">Session Stopwatch</string>
+    <string name="latency_endpoint_label">Probe Host / IP (offline until you tap Probe)</string>
+    <string name="latency_probe_btn">Run Probe</string>
+    <string name="memory_free_btn">Free Background Memory</string>
+
+    <!-- Settings Root & Subpages -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_advanced">Advanced Options</string>
+    <string name="set_appearance_title">Appearance</string>
+    <string name="set_appearance_sub">Theme mode, AMOLED, accent source, glass blur, corner radius, motion</string>
+    <string name="set_library_title">Library</string>
+    <string name="set_library_sub">Default view, sort order, hidden apps, generated cover style</string>
+    <string name="set_perf_title">Performance and Display</string>
+    <string name="set_perf_sub">Global resolution, density, Android Game Mode, FPS cap, capability probe</string>
+    <string name="set_sidebar_title">Sidebar</string>
+    <string name="set_sidebar_sub">Edge side, handle height, vertical offset, opacity, auto-hide</string>
+    <string name="set_windows_title">Floating Windows</string>
+    <string name="set_windows_sub">Freeform setup, window limit, close on session end, custom chrome</string>
+    <string name="set_hud_title">HUD</string>
+    <string name="set_hud_sub">Compact line or card layout, sample interval, gauge style, opacity</string>
+    <string name="set_focus_title">Focus</string>
+    <string name="set_focus_sub">DND level, heads-up block, rotation lock, brightness lock, edge guard</string>
+    <string name="set_capture_title">Capture</string>
+    <string name="set_capture_sub">Screencap/screenrecord directory, segment chaining, watermark text</string>
+    <string name="set_privileged_title">Privileged Access</string>
+    <string name="set_privileged_sub">Shizuku UserService status, re-run permission bootstrap, capability matrix</string>
+    <string name="set_safety_title">Safety and Restore</string>
+    <string name="set_safety_sub">Recorded original display snapshot, one-tap restore, crash safety net</string>
+    <string name="set_backup_title">Backup</string>
+    <string name="set_backup_sub">Export and import game profiles and settings as portable JSON</string>
+    <string name="set_about_title">About and Licences</string>
+    <string name="set_about_sub">AnyArena 1.0.1 architecture, zero-hook policy, Apache-2.0 notices</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_name">AnyArena Session &amp; Safety</string>
+    <string name="notif_active_title">AnyArena Game Mode Active</string>
+    <string name="notif_active_text">Tap Restore Display at any time to revert resolution &amp; system overrides</string>
+    <string name="notif_boot_shizuku_title">Start Shizuku to finish AnyArena setup</string>
+    <string name="notif_boot_shizuku_text">Open Shizuku and start via Wireless Debugging to re-apply battery &amp; display safeguards</string>
+</resources>
