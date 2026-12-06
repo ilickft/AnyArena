@@ -63,7 +63,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.lsposed.hiddenapibypass.HiddenApiBypass
@@ -252,6 +254,11 @@ class FloatingWindowController(
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
     private val virtualDisplays = ConcurrentHashMap<String, ActiveVirtualDisplayHolder>()
+
+    /** One conflated resize queue per package: only the newest requested bounds are ever applied. */
+    private val resizeWorkers = ConcurrentHashMap<String, Channel<Rect>>()
+    private val persistJobs = ConcurrentHashMap<String, Job>()
+    private val taskIdCache = ConcurrentHashMap<String, Int>()
 
     private var hasWarnedFocusPause = false
     private var hiddenApiExempted = false
@@ -1047,8 +1054,9 @@ class FloatingWindowController(
             session.boundsTop + session.boundsHeight
         )
         if (backend.state.value == ShizukuConnectionState.READY_BOUND && session.componentShortName.isNotBlank()) {
+            enqueueTaskResize(session.packageName, rect)
             backend.runShell("am start --windowingMode 5 -n ${session.componentShortName}")
-            findAndResizeTaskViaShizuku(session.packageName, rect)
+            enqueueTaskResize(session.packageName, rect)
             return
         }
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -1074,25 +1082,107 @@ class FloatingWindowController(
         }
     }
 
+    private fun resizeCommand(taskId: Int, r: Rect): String =
+        // `cmd` is a native binary (~tens of ms); `am` boots a Java process every call (~200+ ms) so it is only a fallback.
+        "cmd activity task resize $taskId ${r.left} ${r.top} ${r.right} ${r.bottom} 2>&1 || " +
+            "am task resize $taskId ${r.left} ${r.top} ${r.right} ${r.bottom} 2>&1"
+
     /**
-     * Parses the task ID for [packageName] from `dumpsys activity activities` and resizes it
-     * via `am task resize <taskId> <left> <top> <right> <bottom>` (Addendum 7.4a & 7.5).
+     * Finds the freeform task of [packageName] from `dumpsys activity activities`.
+     * Matches the package exactly, prefers a task that is in freeform mode, then the newest task id.
+     * Retries because the task does not exist yet right after startActivity().
      */
+    private suspend fun resolveTaskId(packageName: String, attempts: Int = 1, intervalMs: Long = 0L): Int {
+        if (backend.state.value != ShizukuConnectionState.READY_BOUND) return -1
+        val pkgRegex = Regex("""[:=]${Regex.escape(packageName)}[\s}]""")
+        val idRegex = Regex("""#(\d+)""")
+        repeat(attempts.coerceAtLeast(1)) { attempt ->
+            val dump = backend.runShell("dumpsys activity activities | grep -F 'Task{' | grep -F '$packageName'")
+            val candidates = dump.output.lineSequence()
+                .filter { it.contains("Task{") && pkgRegex.containsMatchIn(it) }
+                .mapNotNull { line ->
+                    val id = idRegex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
+                    id to line.contains("mode=freeform")
+                }
+                .toList()
+            val best = candidates.filter { it.second }.maxByOrNull { it.first }
+                ?: candidates.maxByOrNull { it.first }
+            if (best != null) return best.first
+            if (attempt < attempts - 1) delay(intervalMs)
+        }
+        return -1
+    }
+
+    private fun setSessionTaskId(packageName: String, taskId: Int) {
+        _openWindows.update { list ->
+            list.map { if (it.packageName == packageName && it.taskId != taskId) it.copy(taskId = taskId) else it }
+        }
+    }
+
+    /** Resolves the task (with retries, used right after launch) and applies [rect] to it. */
     private suspend fun findAndResizeTaskViaShizuku(packageName: String, rect: Rect): Int {
         if (backend.state.value != ShizukuConnectionState.READY_BOUND) return -1
-        val dumpRes = backend.runShell(
-            "dumpsys activity activities | grep -E 'Task\\{|taskId=' | grep '$packageName' | head -n 1"
-        )
-        val line = dumpRes.output.trim()
-        val idMatch = Regex("""#(\d+)|taskId=(\d+)""").find(line)
-        val taskId = idMatch?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }?.toIntOrNull() ?: -1
+        val taskId = resolveTaskId(packageName, attempts = 8, intervalMs = 120L)
         if (taskId > 0) {
-            backend.runShell(
-                "am task resize $taskId ${rect.left} ${rect.top} ${rect.right} ${rect.bottom} 2>/dev/null || " +
-                    "cmd activity task resize $taskId ${rect.left} ${rect.top} ${rect.right} ${rect.bottom}"
-            )
+            taskIdCache[packageName] = taskId
+            backend.runShell(resizeCommand(taskId, rect))
         }
         return taskId
+    }
+
+    /** Queues [rect] for the task of [packageName]; if a newer rect arrives first, the older one is dropped. */
+    private fun enqueueTaskResize(packageName: String, rect: Rect) {
+        if (backend.state.value != ShizukuConnectionState.READY_BOUND) return
+        val channel = resizeWorkers.computeIfAbsent(packageName) {
+            val c = Channel<Rect>(Channel.CONFLATED)
+            controllerScope.launch { runResizeWorker(packageName, c) }
+            c
+        }
+        channel.trySend(Rect(rect))
+    }
+
+    private suspend fun runResizeWorker(packageName: String, channel: Channel<Rect>) {
+        var lastW = -1
+        var lastH = -1
+        for (rect in channel) {
+            var taskId = taskIdCache[packageName]
+                ?: _openWindows.value.firstOrNull { it.packageName == packageName }?.taskId?.takeIf { it > 0 }
+                ?: -1
+            if (taskId <= 0) {
+                taskId = resolveTaskId(packageName, attempts = 4, intervalMs = 100L)
+                if (taskId > 0) {
+                    taskIdCache[packageName] = taskId
+                    setSessionTaskId(packageName, taskId)
+                }
+            }
+            if (taskId <= 0) continue
+            val res = backend.runShell(resizeCommand(taskId, rect))
+            if (!res.isSuccess || res.output.contains("Error", ignoreCase = true) ||
+                res.output.contains("Exception", ignoreCase = true)
+            ) {
+                // Stale task id (task was closed or recreated): resolve it again on the next request.
+                taskIdCache.remove(packageName)
+            }
+            val sizeChanged = rect.width() != lastW || rect.height() != lastH
+            lastW = rect.width()
+            lastH = rect.height()
+            // Pure moves never relayout the app, so they can run much faster than real resizes.
+            delay(if (sizeChanged) 45L else 8L)
+        }
+    }
+
+    private fun stopResizeWorker(packageName: String) {
+        resizeWorkers.remove(packageName)?.close()
+        persistJobs.remove(packageName)?.cancel()
+        taskIdCache.remove(packageName)
+    }
+
+    private fun schedulePersistBounds(packageName: String, title: String, preset: SnapPreset, rect: Rect) {
+        persistJobs.remove(packageName)?.cancel()
+        persistJobs[packageName] = controllerScope.launch {
+            delay(350L)
+            persistAppBounds(packageName, title, preset, rect)
+        }
     }
 
     private fun parseSavedBoundsOrDefault(
@@ -1148,8 +1238,7 @@ class FloatingWindowController(
     }
 
     /**
-     * Moves & resizes the floating window AND resizes either the underlying Taskbar Freeform task
-     * (via Shizuku `am task resize` / `ActivityOptions.setLaunchBounds`) or the `VirtualDisplay` surface.
+     * Sets absolute bounds. Kept for presets / restore; drag gestures should use [adjustWindowBounds].
      */
     suspend fun updateWindowBounds(
         packageName: String,
@@ -1159,56 +1248,62 @@ class FloatingWindowController(
         newHeight: Int,
         presetOverride: SnapPreset? = null
     ) {
+        adjustWindowBounds(packageName, presetOverride) { _, _, _, _ ->
+            intArrayOf(newLeft, newTop, newWidth, newHeight)
+        }
+    }
+
+    /**
+     * Atomically derives new bounds from the CURRENT bounds (no stale snapshots, so no lost drag deltas),
+     * publishes them to the overlay immediately and queues a single conflated resize for the real task.
+     * Never blocks: safe to call for every touch event.
+     */
+    fun adjustWindowBounds(
+        packageName: String,
+        presetOverride: SnapPreset? = null,
+        transform: (left: Int, top: Int, width: Int, height: Int) -> IntArray
+    ) {
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val bounds = wm.currentWindowMetrics.bounds
         val maxW = bounds.width().coerceAtLeast(640)
         val maxH = bounds.height().coerceAtLeast(360)
 
-        val clampedW = newWidth.coerceIn(240, maxW)
-        val clampedH = newHeight.coerceIn(160, maxH)
-        val clampedL = newLeft.coerceIn(0, (maxW - clampedW).coerceAtLeast(0))
-        val clampedT = newTop.coerceIn(0, (maxH - clampedH).coerceAtLeast(0))
-        val rect = Rect(clampedL, clampedT, clampedL + clampedW, clampedT + clampedH)
-
-        var targetSession: FloatingWindowSession? = null
-        _openWindows.value = _openWindows.value.map { win ->
-            if (win.packageName == packageName) {
-                val updated = win.copy(
+        var updatedSession: FloatingWindowSession? = null
+        _openWindows.update { list ->
+            list.map { win ->
+                if (win.packageName != packageName) return@map win
+                val t = transform(win.boundsLeft, win.boundsTop, win.boundsWidth, win.boundsHeight)
+                val w = t[2].coerceIn(240, maxW)
+                val h = t[3].coerceIn(160, maxH)
+                val l = t[0].coerceIn(0, (maxW - w).coerceAtLeast(0))
+                val tp = t[1].coerceIn(0, (maxH - h).coerceAtLeast(0))
+                win.copy(
                     preset = presetOverride ?: win.preset,
-                    boundsLeft = clampedL,
-                    boundsTop = clampedT,
-                    boundsWidth = clampedW,
-                    boundsHeight = clampedH
-                )
-                targetSession = updated
-                updated
-            } else {
-                win
+                    boundsLeft = l,
+                    boundsTop = tp,
+                    boundsWidth = w,
+                    boundsHeight = h
+                ).also { updatedSession = it }
             }
         }
 
-        val session = targetSession
-        if (session != null) {
-            if (session.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY) {
-                resizeVirtualDisplaySurface(session.id, clampedW, (clampedH - 80).coerceAtLeast(140))
-            } else if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
-                val tId = if (session.taskId > 0) {
-                    session.taskId
-                } else {
-                    findAndResizeTaskViaShizuku(packageName, rect)
-                }
-                if (tId > 0) {
-                    backend.runShell(
-                        "am task resize $tId ${rect.left} ${rect.top} ${rect.right} ${rect.bottom} 2>/dev/null || " +
-                            "cmd activity task resize $tId ${rect.left} ${rect.top} ${rect.right} ${rect.bottom}"
-                    )
-                }
-            } else if (presetOverride != null) {
-                // Re-apply bounds via Taskbar ActivityOptions.setLaunchBounds when user chooses a size preset without Shizuku
-                bringExistingWindowToFront(session)
-            }
-            persistAppBounds(packageName, session.title, session.preset, rect)
+        val session = updatedSession ?: return
+        val rect = Rect(
+            session.boundsLeft,
+            session.boundsTop,
+            session.boundsLeft + session.boundsWidth,
+            session.boundsTop + session.boundsHeight
+        )
+        if (session.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY) {
+            resizeVirtualDisplaySurface(session.id, session.boundsWidth, (session.boundsHeight - 80).coerceAtLeast(140))
+        } else if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            // While minimized the task is parked off-screen; it is moved back on restore.
+            if (!session.isMinimized) enqueueTaskResize(packageName, rect)
+        } else if (presetOverride != null) {
+            // Re-apply bounds via ActivityOptions.setLaunchBounds when no Shizuku is available
+            controllerScope.launch { bringExistingWindowToFront(session) }
         }
+        schedulePersistBounds(packageName, session.title, session.preset, rect)
     }
 
     suspend fun applySnapPreset(packageName: String, preset: SnapPreset) {
@@ -1225,23 +1320,28 @@ class FloatingWindowController(
     }
 
     fun toggleMinimize(packageName: String) {
-        var restoredSession: FloatingWindowSession? = null
-        _openWindows.value = _openWindows.value.map { win ->
-            if (win.packageName == packageName) {
-                val nextMin = !win.isMinimized
-                val updated = win.copy(isMinimized = nextMin)
-                if (!nextMin) restoredSession = updated
-                updated
-            } else {
-                win
-            }
-        }
-        restoredSession?.let { session ->
-            if (session.windowMode == FloatingWindowMode.TASKBAR_FREEFORM) {
-                controllerScope.launch {
-                    bringExistingWindowToFront(session)
+        var changed: FloatingWindowSession? = null
+        _openWindows.update { list ->
+            list.map { win ->
+                if (win.packageName == packageName) {
+                    win.copy(isMinimized = !win.isMinimized).also { changed = it }
+                } else {
+                    win
                 }
             }
+        }
+        val session = changed ?: return
+        if (session.windowMode != FloatingWindowMode.TASKBAR_FREEFORM) return
+        if (session.isMinimized) {
+            // Real freeform task must disappear too, otherwise the app stays visible next to its minimized bubble.
+            if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                val screen = (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).currentWindowMetrics.bounds
+                val l = screen.width() - 1
+                val t = screen.height() - 1
+                enqueueTaskResize(packageName, Rect(l, t, l + session.boundsWidth, t + session.boundsHeight))
+            }
+        } else {
+            controllerScope.launch { bringExistingWindowToFront(session) }
         }
     }
 
@@ -1263,6 +1363,7 @@ class FloatingWindowController(
             releaseVirtualDisplayForSession(win.id)
         }
         _openWindows.value = _openWindows.value.filterNot { it.packageName == packageName }
+        stopResizeWorker(packageName)
 
         // If a native Taskbar freeform window was closed, move its task to background or close it and return focus to the active game
         controllerScope.launch {
@@ -1289,6 +1390,7 @@ class FloatingWindowController(
     fun closeAllWindows() {
         _openWindows.value.forEach { win ->
             releaseVirtualDisplayForSession(win.id)
+            stopResizeWorker(win.packageName)
         }
         _openWindows.value = emptyList()
     }

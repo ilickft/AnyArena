@@ -618,37 +618,24 @@ class InGameOverlayWindowController(
                     FloatingWindowOverlayHost(
                         window = session,
                         onDragWindowBy = { dxPx, dyPx ->
-                            val curr = sessionFlow.value
                             val bounds = windowManager.currentWindowMetrics.bounds
                             val maxW = bounds.width().coerceAtLeast(640)
                             val maxH = bounds.height().coerceAtLeast(360)
-                            val newL = (curr.boundsLeft + dxPx).coerceIn(0, (maxW - 120).coerceAtLeast(0))
-                            val newT = (curr.boundsTop + dyPx).coerceIn(16, (maxH - 80).coerceAtLeast(16))
-                            ioScope.launch {
-                                windows.updateWindowBounds(
-                                    packageName = curr.packageName,
-                                    newLeft = newL,
-                                    newTop = newT,
-                                    newWidth = curr.boundsWidth,
-                                    newHeight = curr.boundsHeight
+                            windows.adjustWindowBounds(sessionFlow.value.packageName) { l, t, w, h ->
+                                intArrayOf(
+                                    (l + dxPx).coerceIn(0, (maxW - 120).coerceAtLeast(0)),
+                                    (t + dyPx).coerceIn(16, (maxH - 80).coerceAtLeast(16)),
+                                    w,
+                                    h
                                 )
                             }
                         },
                         onResizeWindowBy = { dwPx, dhPx ->
-                            val curr = sessionFlow.value
                             val bounds = windowManager.currentWindowMetrics.bounds
                             val maxW = (bounds.width() - 32).coerceAtLeast(320)
                             val maxH = (bounds.height() - 48).coerceAtLeast(240)
-                            val newW = (curr.boundsWidth + dwPx).coerceIn(240, maxW)
-                            val newH = (curr.boundsHeight + dhPx).coerceIn(190, maxH)
-                            ioScope.launch {
-                                windows.updateWindowBounds(
-                                    packageName = curr.packageName,
-                                    newLeft = curr.boundsLeft,
-                                    newTop = curr.boundsTop,
-                                    newWidth = newW,
-                                    newHeight = newH
-                                )
+                            windows.adjustWindowBounds(sessionFlow.value.packageName) { l, t, w, h ->
+                                intArrayOf(l, t, (w + dwPx).coerceIn(240, maxW), (h + dhPx).coerceIn(190, maxH))
                             }
                         },
                         onSnapPreset = { preset ->
@@ -815,25 +802,17 @@ class InGameOverlayWindowController(
                             isRightCorner = false,
                             packageName = session.packageName,
                             onResizeDragBy = { dxPx, dyPx ->
-                                val curr = holder.sessionFlow.value
                                 val bounds = windowManager.currentWindowMetrics.bounds
                                 val maxW = (bounds.width() - 32).coerceAtLeast(320)
                                 val maxH = (bounds.height() - 48).coerceAtLeast(240)
                                 val minW = (240f * density).roundToInt().coerceAtMost(maxW)
                                 val minH = (190f * density).roundToInt().coerceAtMost(maxH)
-
-                                val rightEdge = curr.boundsLeft + curr.boundsWidth
-                                val newLeft = (curr.boundsLeft + dxPx).coerceIn(0, (rightEdge - minW).coerceAtLeast(0))
-                                val newW = (rightEdge - newLeft).coerceIn(minW, maxW)
-                                val newH = (curr.boundsHeight + dyPx).coerceIn(minH, maxH)
-                                ioScope.launch {
-                                    windows.updateWindowBounds(
-                                        packageName = curr.packageName,
-                                        newLeft = newLeft,
-                                        newTop = curr.boundsTop,
-                                        newWidth = newW,
-                                        newHeight = newH
-                                    )
+                                windows.adjustWindowBounds(holder.sessionFlow.value.packageName) { l, t, w, h ->
+                                    val rightEdge = l + w
+                                    val newLeft = (l + dxPx).coerceIn(0, (rightEdge - minW).coerceAtLeast(0))
+                                    val newW = (rightEdge - newLeft).coerceIn(minW, maxW)
+                                    val newH = (h + dyPx).coerceIn(minH, maxH)
+                                    intArrayOf(newLeft, t, newW, newH)
                                 }
                             }
                         )
@@ -895,23 +874,13 @@ class InGameOverlayWindowController(
                             isRightCorner = true,
                             packageName = session.packageName,
                             onResizeDragBy = { dxPx, dyPx ->
-                                val curr = holder.sessionFlow.value
                                 val bounds = windowManager.currentWindowMetrics.bounds
                                 val maxW = (bounds.width() - 32).coerceAtLeast(320)
                                 val maxH = (bounds.height() - 48).coerceAtLeast(240)
                                 val minW = (240f * density).roundToInt().coerceAtMost(maxW)
                                 val minH = (190f * density).roundToInt().coerceAtMost(maxH)
-
-                                val newW = (curr.boundsWidth + dxPx).coerceIn(minW, maxW)
-                                val newH = (curr.boundsHeight + dyPx).coerceIn(minH, maxH)
-                                ioScope.launch {
-                                    windows.updateWindowBounds(
-                                        packageName = curr.packageName,
-                                        newLeft = curr.boundsLeft,
-                                        newTop = curr.boundsTop,
-                                        newWidth = newW,
-                                        newHeight = newH
-                                    )
+                                windows.adjustWindowBounds(holder.sessionFlow.value.packageName) { l, t, w, h ->
+                                    intArrayOf(l, t, (w + dxPx).coerceIn(minW, maxW), (h + dyPx).coerceIn(minH, maxH))
                                 }
                             }
                         )
