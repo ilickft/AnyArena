@@ -23,6 +23,9 @@ private val Context.arenaDataStore by preferencesDataStore(name = "anyarena_pref
 enum class LibraryViewMode { CAROUSEL, GRID, LIST }
 enum class LibrarySortOrder { RECENT, PLAYTIME, AZ, MANUAL }
 
+/** Whether AnyArena draws its own header/handles on floating windows. AUTO hides them when Android desktop mode already provides a window header. */
+enum class OwnHeaderMode { AUTO, OFF, ON }
+
 enum class FloatingWindowMode(val title: String, val subtitle: String) {
     TASKBAR_FREEFORM(
         title = "Taskbar Style (Native Freeform)",
@@ -57,6 +60,7 @@ data class ArenaAppSettings(
     val floatingWindowMode: FloatingWindowMode = FloatingWindowMode.TASKBAR_FREEFORM,
     val defaultWindowPresetName: String = "PORTRAIT_PANEL",
     val showTaskbarControlPill: Boolean = true,
+    val ownHeaderMode: OwnHeaderMode = OwnHeaderMode.AUTO,
     val taskbarFreeformHackEnabled: Boolean = true,
     val maxFloatingWindows: Int = 3,
     val closeWindowsOnSessionEnd: Boolean = false,
@@ -113,6 +117,7 @@ class ArenaPreferences(private val context: Context) {
         val FLOATING_WINDOW_MODE = stringPreferencesKey("floating_window_mode")
         val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset_v2")
         val SHOW_TASKBAR_PILL = booleanPreferencesKey("show_taskbar_pill")
+        val OWN_HEADER_MODE = stringPreferencesKey("own_header_mode")
         val TASKBAR_FREEFORM_HACK = booleanPreferencesKey("taskbar_freeform_hack")
         val MAX_WINDOWS = intPreferencesKey("max_windows")
         val CLOSE_WIN_ON_END = booleanPreferencesKey("close_win_on_end")
@@ -164,6 +169,7 @@ class ArenaPreferences(private val context: Context) {
             }.getOrDefault(FloatingWindowMode.TASKBAR_FREEFORM),
             defaultWindowPresetName = prefs[Keys.DEFAULT_WINDOW_PRESET] ?: "PORTRAIT_PANEL",
             showTaskbarControlPill = prefs[Keys.SHOW_TASKBAR_PILL] ?: true,
+            ownHeaderMode = runCatching { OwnHeaderMode.valueOf(prefs[Keys.OWN_HEADER_MODE] ?: "AUTO") }.getOrDefault(OwnHeaderMode.AUTO),
             taskbarFreeformHackEnabled = prefs[Keys.TASKBAR_FREEFORM_HACK] ?: true,
             maxFloatingWindows = prefs[Keys.MAX_WINDOWS] ?: 3,
             closeWindowsOnSessionEnd = prefs[Keys.CLOSE_WIN_ON_END] ?: false,
@@ -251,6 +257,7 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.FLOATING_WINDOW_MODE] = updated.floatingWindowMode.name
             prefs[Keys.DEFAULT_WINDOW_PRESET] = updated.defaultWindowPresetName
             prefs[Keys.SHOW_TASKBAR_PILL] = updated.showTaskbarControlPill
+            prefs[Keys.OWN_HEADER_MODE] = updated.ownHeaderMode.name
             prefs[Keys.TASKBAR_FREEFORM_HACK] = updated.taskbarFreeformHackEnabled
             prefs[Keys.MAX_WINDOWS] = updated.maxFloatingWindows
             prefs[Keys.CLOSE_WIN_ON_END] = updated.closeWindowsOnSessionEnd

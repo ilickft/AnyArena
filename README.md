@@ -10,10 +10,9 @@ Requirements: JDK 21, Android SDK (compileSdk 36).
 ./gradlew assembleDebug
 ```
 
-The debug build is signed with `debug.keystore` in the project root (generate one with
-`keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"`).
+Debug and release builds are both signed with the committed `anyarena.p12` (alias/password `anyarena`), so each new build installs as an **update** over the previous one. Do not regenerate or lose this file: a different key forces an uninstall before the next install. Override with `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (or the `KEYSTORE_BASE64` repository secret in CI).
 
-Release builds read `KEYSTORE_PATH`, `STORE_PASSWORD` and `KEY_PASSWORD` (alias `upload`). The GitHub Actions workflow in `.github/workflows/release-apk.yml` creates both keystores and publishes APKs.
+The GitHub Actions workflow in `.github/workflows/release-apk.yml` builds and publishes the APKs.
 
 ## Assets
 

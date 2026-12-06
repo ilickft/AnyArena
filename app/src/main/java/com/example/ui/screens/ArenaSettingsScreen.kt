@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.OwnHeaderMode
 import com.example.data.ArenaAppSettings
 import com.example.data.LibrarySortOrder
 import com.example.data.LibraryViewMode
@@ -674,12 +675,17 @@ fun ArenaSettingsScreen(
                         )
                         GlassInsetDivider()
 
-                        GlassDropdownToggleItem(
-                            title = "Show Compact Control Pill Above Taskbar Windows",
-                            subtitle = "Docks a slim 34dp header bar above freeform windows for size presets, drag-move, minimize bubble, and close without covering the app.",
-                            checked = settings.showTaskbarControlPill,
-                            onCheckedChange = { show ->
-                                onUpdateSettings { it.copy(showTaskbarControlPill = show) }
+                        GlassDropdownSelectRow(
+                            title = "AnyArena Window Header",
+                            subtitle = "Slim header above freeform windows (size presets, move, minimize, close). Auto hides it when Android desktop mode already shows its own header.",
+                            selectedValue = settings.ownHeaderMode,
+                            options = listOf(
+                                ArenaDropdownOption(OwnHeaderMode.AUTO, "Auto (hide in desktop mode)"),
+                                ArenaDropdownOption(OwnHeaderMode.OFF, "Off (never show)"),
+                                ArenaDropdownOption(OwnHeaderMode.ON, "On (always show)")
+                            ),
+                            onValueSelected = { mode ->
+                                onUpdateSettings { it.copy(ownHeaderMode = mode) }
                             }
                         )
                         GlassInsetDivider()
@@ -1001,7 +1007,7 @@ fun ArenaSettingsScreen(
                             ) {
                                 AnyArenaLogoMark(modifier = Modifier.size(52.dp))
                                 Column {
-                                    Text("AnyArena 1.1.1", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.1.3", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

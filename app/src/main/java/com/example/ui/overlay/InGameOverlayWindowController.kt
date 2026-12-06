@@ -44,6 +44,7 @@ import com.example.system.PermissionBootstrapAndProbes
 import com.example.system.SafetyNetAndSessionEngine
 import com.example.ui.InstalledAppCandidate
 import com.example.system.ArenaSfx
+import com.example.system.DesktopModeDetector
 import com.example.ui.theme.ArenaPaletteSeeds
 import com.example.ui.theme.ArenaThemeProvider
 import kotlinx.coroutines.CoroutineScope
@@ -414,6 +415,28 @@ class InGameOverlayWindowController(
         fitInsetsTypes = 0
     }
 
+
+    /**
+     * Keeps the system back gesture away from an overlay window: swiping in from the screen edge through the
+     * sidebar handle or panel must not trigger "back" in the game. Android caps exclusion at 200dp of height
+     * per screen edge, so the rect is centred on the window and limited to that height.
+     */
+    private fun View.excludeFromSystemGestures(stripWidthDp: Int? = null, dockedRight: Boolean = false) {
+        val density = resources.displayMetrics.density
+        val apply = {
+            if (width > 0 && height > 0) {
+                val maxH = (200f * density).roundToInt()
+                val h = minOf(height, maxH)
+                val top = ((height - h) / 2).coerceAtLeast(0)
+                val w = if (stripWidthDp == null) width else minOf(width, (stripWidthDp * density).roundToInt())
+                val left = if (dockedRight) width - w else 0
+                systemGestureExclusionRects = listOf(android.graphics.Rect(left, top, left + w, top + h))
+            }
+        }
+        addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> apply() }
+        post { apply() }
+    }
+
     private fun ensureOverlaysAttachedAndVisible() {
         if (!Settings.canDrawOverlays(context)) return
         if (_activeProfile.value.sidebarEnabled) {
@@ -496,6 +519,7 @@ class InGameOverlayWindowController(
         }
 
         val cfg = _currentSettings.value
+        val showOwnHeader = DesktopModeDetector.shouldShowOwnHeader(context, cfg.ownHeaderMode)
         val activeWins = windows.openWindows.value
         val desiredIds = activeWins.map { it.id }.toSet()
 
@@ -546,7 +570,7 @@ class InGameOverlayWindowController(
                 existing.sessionFlow.value = win
                 val showMainView = win.isMinimized ||
                     win.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY ||
-                    (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && cfg.showTaskbarControlPill)
+                    (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && showOwnHeader)
                 existing.view.visibility = if (showMainView) View.VISIBLE else View.GONE
 
                 val lp = existing.lp
@@ -567,7 +591,7 @@ class InGameOverlayWindowController(
                     initialH = targetH,
                     showMainView = win.isMinimized ||
                         win.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY ||
-                        (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && cfg.showTaskbarControlPill)
+                        (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && showOwnHeader)
                 )
             }
 
@@ -578,7 +602,8 @@ class InGameOverlayWindowController(
                     screenW = screenW,
                     screenH = screenH,
                     topInsetPx = topInsetPx,
-                    density = density
+                    density = density,
+                    showOwnHeader = showOwnHeader
                 )
             }
         }
@@ -754,9 +779,11 @@ class InGameOverlayWindowController(
         screenW: Int,
         screenH: Int,
         topInsetPx: Int,
-        density: Float
+        density: Float,
+        showOwnHeader: Boolean
     ) {
-        val shouldShowCorners = !win.isMinimized && win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM
+        // With Android's own desktop header the system already provides move / resize, so no extra corner handles.
+        val shouldShowCorners = showOwnHeader && !win.isMinimized && win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM
         if (!shouldShowCorners) {
             removeTaskbarCornerHandles(holder)
             return
@@ -1142,6 +1169,8 @@ class InGameOverlayWindowController(
             ignoreDisplayCutout()
         }
 
+        // Swiping inward from the edge through the handle must open the panel, not trigger back.
+        container.excludeFromSystemGestures()
         runCatching {
             windowManager.addView(container, lp)
             handleWindowView = container
@@ -1510,6 +1539,11 @@ class InGameOverlayWindowController(
                 )
             )
         }
+
+        panelHost.excludeFromSystemGestures(
+            stripWidthDp = 520,
+            dockedRight = _currentSettings.value.sidebarRightSide
+        )
 
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH

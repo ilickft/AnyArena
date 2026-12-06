@@ -12,26 +12,22 @@ android {
     applicationId = "com.anyarena.app"
     minSdk = 30
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.1.1"
+    versionCode = 8
+    versionName = "1.1.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   signingConfigs {
-    // Release key comes from CI (KEYSTORE_PATH / STORE_PASSWORD / KEY_PASSWORD) or a local my-upload-key.jks.
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
-    }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+    // ONE fixed key signs both debug and release builds, so every new build installs as an update over the previous one.
+    // Keep anyarena.p12 in the repo (or override with KEYSTORE_PATH / STORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD).
+    // Losing or changing this key means the next install needs an uninstall first.
+    create("anyarena") {
+      storeFile = file(System.getenv("KEYSTORE_PATH") ?: "${rootDir}/anyarena.p12")
+      storeType = "pkcs12"
+      storePassword = System.getenv("STORE_PASSWORD") ?: "anyarena"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "anyarena"
+      keyPassword = System.getenv("KEY_PASSWORD") ?: "anyarena"
     }
   }
 
@@ -40,10 +36,10 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      signingConfig = signingConfigs.getByName("anyarena")
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
+      signingConfig = signingConfigs.getByName("anyarena")
     }
   }
   compileOptions {

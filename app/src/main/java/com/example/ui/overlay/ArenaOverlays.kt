@@ -105,12 +105,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
@@ -153,6 +156,23 @@ private enum class PerformanceDropdownId {
     FPS_CAP,
     DISPLAY_PROFILE,
     GAME_MODE
+}
+
+private data class PerfOpenRequest(
+    val id: PerformanceDropdownId,
+    val leftPx: Int,
+    val topPx: Int,
+    val widthPx: Int,
+    val heightPx: Int
+)
+
+/** Natural content height of each dropdown (header 30dp, rows 48dp, divider 10dp, padding 8dp). */
+private fun perfDropdownContentHeightDp(id: PerformanceDropdownId?): Int = when (id) {
+    PerformanceDropdownId.PERF_MODE -> 30 + 3 * 48 + 8
+    PerformanceDropdownId.REFRESH_RATE, PerformanceDropdownId.FPS_CAP -> 30 + 4 * 48 + 8
+    PerformanceDropdownId.GAME_MODE -> 30 + 2 * 48 + 8
+    PerformanceDropdownId.DISPLAY_PROFILE -> 30 + 5 * 48 + 10 + 30 + 4 * 48 + 8
+    null -> 100
 }
 
 private data class AssistantToolTileDef(
@@ -269,11 +289,15 @@ fun GameAssistantSidebarOverlayWindow(
     val perfMorphProgress = remember { Animatable(0f) }
     var perfAnchorLeftPx by remember { mutableIntStateOf(60) }
     var perfAnchorTopPx by remember { mutableIntStateOf(120) }
+    var perfAnchorWidthPx by remember { mutableIntStateOf(0) }
+    var perfAnchorHeightPx by remember { mutableIntStateOf(0) }
+    var queuedPerfOpen by remember { mutableStateOf<PerfOpenRequest?>(null) }
     var pendingPerfAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     LaunchedEffect(activePerfDropdown, isOpen, selectedTab, showManageWindowApps) {
         if (!isOpen || selectedTab != SidebarAssistantTab.PERFORMANCE || showManageWindowApps) {
             activePerfDropdown = null
+            queuedPerfOpen = null
         }
         if (activePerfDropdown != null) {
             retainedPerfDropdown = activePerfDropdown
@@ -300,6 +324,15 @@ fun GameAssistantSidebarOverlayWindow(
                 pendingPerfAction = null
                 act()
             }
+            // Switching between dropdowns: the old platter has fully morphed back, now open the next one.
+            queuedPerfOpen?.let { q ->
+                queuedPerfOpen = null
+                perfAnchorLeftPx = q.leftPx
+                perfAnchorTopPx = q.topPx
+                perfAnchorWidthPx = q.widthPx
+                perfAnchorHeightPx = q.heightPx
+                activePerfDropdown = q.id
+            }
         }
     }
 
@@ -312,6 +345,17 @@ fun GameAssistantSidebarOverlayWindow(
         }
     }
 
+    // Portrait games: the landscape-sized panel would cover the whole screen, so shrink it.
+    var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val isPortraitHost = rootSizePx.width in 1 until rootSizePx.height
+    val panelHeightFraction = if (isPortraitHost) 0.62f else 0.95f
+    val mainPanelWidth = if (isPortraitHost) {
+        (with(density) { rootSizePx.width.toDp() } - dimens.sidebarRailWidth - 56.dp)
+            .coerceIn(240.dp, dimens.sidebarMainPanelWidth)
+    } else {
+        dimens.sidebarMainPanelWidth
+    }
+
     val slidePx = with(density) {
         val totalW = (dimens.sidebarPanelWidth + 24.dp).toPx()
         val signed = if (rightSide) totalW * slideFraction.value else -totalW * slideFraction.value
@@ -321,6 +365,7 @@ fun GameAssistantSidebarOverlayWindow(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { rootSizePx = it }
             .arenaTapSound()
             .testTag("in_game_sidebar_overlay_root")
     ) {
@@ -346,7 +391,7 @@ fun GameAssistantSidebarOverlayWindow(
         Row(
             modifier = Modifier
                 .align(if (rightSide) Alignment.CenterEnd else Alignment.CenterStart)
-                .fillMaxHeight(0.95f)
+                .fillMaxHeight(panelHeightFraction)
                 .windowInsetsPadding(WindowInsets.displayCutout)
                 .padding(horizontal = dimens.sm)
                 .offset { IntOffset(slidePx, 0) }
@@ -409,7 +454,7 @@ fun GameAssistantSidebarOverlayWindow(
             val mainPanelComposable: @Composable () -> Unit = {
                 GlassPanel(
                     modifier = Modifier
-                        .width(dimens.sidebarMainPanelWidth)
+                        .width(mainPanelWidth)
                         .fillMaxHeight()
                         .testTag("sidebar_glass_panel"),
                     shape = ArenaTheme.shapes.sheetShape,
@@ -504,10 +549,23 @@ fun GameAssistantSidebarOverlayWindow(
                                             capabilities = capabilities,
                                             activeDropdown = activePerfDropdown,
                                             retainedDropdown = if (keepPerfDropdownComposed) retainedPerfDropdown else null,
-                                            onOpenDropdown = { id, leftPx, topPx ->
-                                                perfAnchorLeftPx = leftPx
-                                                perfAnchorTopPx = topPx
-                                                activePerfDropdown = if (activePerfDropdown == id) null else id
+                                            onOpenDropdown = { id, leftPx, topPx, widthPx, heightPx ->
+                                                val request = PerfOpenRequest(id, leftPx, topPx, widthPx, heightPx)
+                                                when {
+                                                    activePerfDropdown == id -> activePerfDropdown = null
+                                                    activePerfDropdown != null -> {
+                                                        // Close the current platter first, then open the new one.
+                                                        queuedPerfOpen = request
+                                                        activePerfDropdown = null
+                                                    }
+                                                    else -> {
+                                                        perfAnchorLeftPx = request.leftPx
+                                                        perfAnchorTopPx = request.topPx
+                                                        perfAnchorWidthPx = request.widthPx
+                                                        perfAnchorHeightPx = request.heightPx
+                                                        activePerfDropdown = id
+                                                    }
+                                                }
                                             },
                                             onToggleAllowFloatingWindows = { allow ->
                                                 onUpdateProfile(
@@ -613,14 +671,27 @@ fun GameAssistantSidebarOverlayWindow(
         if (keepPerfDropdownComposed || perfMorphProgress.value > 0.005f) {
             val p = perfMorphProgress.value
             val clampedP = p.coerceIn(0f, 1.06f)
-            val startW = 104.dp
-            val startH = 34.dp
-            val targetW = dimens.dropdownMaxWidth
-            val targetH = 228.dp
+            val hostView = LocalView.current
+            val hostW = hostView.width.takeIf { it > 0 } ?: with(density) { 360.dp.roundToPx() }
+            val hostH = hostView.height.takeIf { it > 0 } ?: with(density) { 640.dp.roundToPx() }
+            val marginPx = with(density) { 16.dp.roundToPx() }
 
-            val currentW = startW + (targetW - startW) * clampedP
-            val currentH = startH + (targetH - startH) * clampedP
-            val currentRadius = (17f + (24f - 17f) * p.coerceIn(0f, 1f)).dp
+            // Start exactly on the trigger pill, end on the full menu rect.
+            val startWpx = perfAnchorWidthPx.coerceAtLeast(with(density) { 72.dp.roundToPx() })
+            val startHpx = perfAnchorHeightPx.coerceAtLeast(with(density) { 30.dp.roundToPx() })
+            val targetWpx = with(density) { dimens.dropdownMaxWidth.roundToPx() }
+                .coerceAtMost((hostW - 2 * marginPx).coerceAtLeast(startWpx))
+            val targetHpx = with(density) { perfDropdownContentHeightDp(retainedPerfDropdown).dp.roundToPx() }
+                .coerceAtMost((hostH - 2 * marginPx).coerceAtLeast(startHpx))
+
+            val curWpx = (startWpx + (targetWpx - startWpx) * clampedP).roundToInt()
+            val curHpx = (startHpx + (targetHpx - startHpx) * clampedP).roundToInt()
+            val currentW = with(density) { curWpx.toDp() }
+            val currentH = with(density) { curHpx.toDp() }
+            val currentRadius = with(density) {
+                val startR = (startHpx / 2f).toDp().value
+                (startR + (24f - startR) * p.coerceIn(0f, 1f)).coerceIn(12f, 40f).dp
+            }
 
             val dipFactor = if (!motion.reduceMotion && p in 0.01f..0.42f) {
                 sin((p / 0.42f) * Math.PI.toFloat())
@@ -629,13 +700,17 @@ fun GameAssistantSidebarOverlayWindow(
             }
             val dipPx = with(density) { (6.dp.toPx() * dipFactor).roundToInt() }
 
-            val targetWpx = with(density) { targetW.roundToPx() }
-            val startWpx = with(density) { startW.roundToPx() }
-            val platterX = (perfAnchorLeftPx - ((targetWpx - startWpx) * clampedP).roundToInt()).coerceAtLeast(16)
-            val platterY = (perfAnchorTopPx + dipPx).coerceIn(20, 180)
+            // The menu grows leftwards from the pill's right edge and downwards from its top edge,
+            // then slides to stay fully inside the window (clamped against its TARGET size, so it never jumps).
+            val startRight = perfAnchorLeftPx + startWpx
+            val xFinal = (startRight - targetWpx)
+                .coerceIn(marginPx, (hostW - targetWpx - marginPx).coerceAtLeast(marginPx))
+            val yFinal = perfAnchorTopPx
+                .coerceIn(marginPx, (hostH - targetHpx - marginPx).coerceAtLeast(marginPx))
+            val platterX = (perfAnchorLeftPx + (xFinal - perfAnchorLeftPx) * clampedP).roundToInt()
+            val platterY = (perfAnchorTopPx + (yFinal - perfAnchorTopPx) * clampedP).roundToInt() + dipPx
 
             val rowsAlpha = ((p - 0.25f) / 0.50f).coerceIn(0f, 1f)
-            val rowsBlurDp = ((1f - rowsAlpha) * 8f).dp
 
             Box(
                 modifier = Modifier
@@ -645,21 +720,15 @@ fun GameAssistantSidebarOverlayWindow(
                 GlassPanel(
                     modifier = Modifier
                         .width(currentW)
-                        .heightIn(min = startH, max = currentH)
+                        .height(currentH)
                         .testTag("sidebar_perf_morph_platter"),
                     shape = RoundedCornerShape(currentRadius),
                     softShadowElevation = 18.dp
                 ) {
                     if (rowsAlpha > 0.01f) {
-                        val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && rowsBlurDp > 0.2.dp) {
-                            Modifier.blur(rowsBlurDp)
-                        } else {
-                            Modifier
-                        }
                         Column(
                             modifier = Modifier
                                 .alpha(rowsAlpha)
-                                .then(blurMod)
                                 .verticalScroll(rememberScrollState())
                                 .padding(dimens.xs)
                         ) {
@@ -1242,7 +1311,7 @@ private fun SidebarPerformanceTabContent(
     capabilities: Map<FeatureKey, FeatureCapability>,
     activeDropdown: PerformanceDropdownId?,
     retainedDropdown: PerformanceDropdownId?,
-    onOpenDropdown: (PerformanceDropdownId, Int, Int) -> Unit,
+    onOpenDropdown: (PerformanceDropdownId, Int, Int, Int, Int) -> Unit,
     onToggleAllowFloatingWindows: (Boolean) -> Unit,
     onShowUnavailableReason: (String) -> Unit
 ) {
@@ -1275,7 +1344,7 @@ private fun SidebarPerformanceTabContent(
             unavailableReason = gmCap?.reason ?: "",
             isMorphingOpen = activeDropdown == PerformanceDropdownId.PERF_MODE ||
                 retainedDropdown == PerformanceDropdownId.PERF_MODE,
-            onTriggerTap = { l, t -> onOpenDropdown(PerformanceDropdownId.PERF_MODE, l, t) },
+            onTriggerTap = { l, t, w, h -> onOpenDropdown(PerformanceDropdownId.PERF_MODE, l, t, w, h) },
             onUnavailableTap = onShowUnavailableReason
         )
 
@@ -1287,7 +1356,7 @@ private fun SidebarPerformanceTabContent(
             unavailableReason = rrCap?.reason ?: "",
             isMorphingOpen = activeDropdown == PerformanceDropdownId.REFRESH_RATE ||
                 retainedDropdown == PerformanceDropdownId.REFRESH_RATE,
-            onTriggerTap = { l, t -> onOpenDropdown(PerformanceDropdownId.REFRESH_RATE, l, t) },
+            onTriggerTap = { l, t, w, h -> onOpenDropdown(PerformanceDropdownId.REFRESH_RATE, l, t, w, h) },
             onUnavailableTap = onShowUnavailableReason
         )
 
@@ -1299,7 +1368,7 @@ private fun SidebarPerformanceTabContent(
             unavailableReason = fpsCap?.reason ?: "",
             isMorphingOpen = activeDropdown == PerformanceDropdownId.FPS_CAP ||
                 retainedDropdown == PerformanceDropdownId.FPS_CAP,
-            onTriggerTap = { l, t -> onOpenDropdown(PerformanceDropdownId.FPS_CAP, l, t) },
+            onTriggerTap = { l, t, w, h -> onOpenDropdown(PerformanceDropdownId.FPS_CAP, l, t, w, h) },
             onUnavailableTap = onShowUnavailableReason
         )
 
@@ -1311,7 +1380,7 @@ private fun SidebarPerformanceTabContent(
             unavailableReason = wmCap?.reason ?: "",
             isMorphingOpen = activeDropdown == PerformanceDropdownId.DISPLAY_PROFILE ||
                 retainedDropdown == PerformanceDropdownId.DISPLAY_PROFILE,
-            onTriggerTap = { l, t -> onOpenDropdown(PerformanceDropdownId.DISPLAY_PROFILE, l, t) },
+            onTriggerTap = { l, t, w, h -> onOpenDropdown(PerformanceDropdownId.DISPLAY_PROFILE, l, t, w, h) },
             onUnavailableTap = onShowUnavailableReason
         )
 
@@ -1322,7 +1391,7 @@ private fun SidebarPerformanceTabContent(
             unavailableReason = "",
             isMorphingOpen = activeDropdown == PerformanceDropdownId.GAME_MODE ||
                 retainedDropdown == PerformanceDropdownId.GAME_MODE,
-            onTriggerTap = { l, t -> onOpenDropdown(PerformanceDropdownId.GAME_MODE, l, t) },
+            onTriggerTap = { l, t, w, h -> onOpenDropdown(PerformanceDropdownId.GAME_MODE, l, t, w, h) },
             onUnavailableTap = onShowUnavailableReason
         )
 
@@ -1344,13 +1413,15 @@ private fun SidebarMorphChoiceRow(
     available: Boolean,
     unavailableReason: String,
     isMorphingOpen: Boolean,
-    onTriggerTap: (Int, Int) -> Unit,
+    onTriggerTap: (Int, Int, Int, Int) -> Unit,
     onUnavailableTap: (String) -> Unit
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
     var pillLeftPx by remember { mutableIntStateOf(60) }
     var pillTopPx by remember { mutableIntStateOf(120) }
+    var pillWidthPx by remember { mutableIntStateOf(0) }
+    var pillHeightPx by remember { mutableIntStateOf(0) }
 
     Row(
         modifier = Modifier
@@ -1361,7 +1432,7 @@ private fun SidebarMorphChoiceRow(
             .alpha(if (available) 1f else 0.48f)
             .clickable {
                 if (available) {
-                    onTriggerTap(pillLeftPx, pillTopPx)
+                    onTriggerTap(pillLeftPx, pillTopPx, pillWidthPx, pillHeightPx)
                 } else {
                     onUnavailableTap(unavailableReason.ifBlank { "Unavailable on this device" })
                 }
@@ -1385,6 +1456,8 @@ private fun SidebarMorphChoiceRow(
                     val pos = coords.positionInRoot()
                     pillLeftPx = pos.x.roundToInt()
                     pillTopPx = pos.y.roundToInt()
+                    pillWidthPx = coords.size.width
+                    pillHeightPx = coords.size.height
                 }
                 .padding(horizontal = dimens.sm, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

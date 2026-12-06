@@ -76,6 +76,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -371,11 +372,13 @@ fun GlassDropdownMenu(
         val dipPx = with(density) { (6.dp.toPx() * dipFactor).roundToInt() } * (if (openAbove) -1 else 1)
         val clampMarginPx = with(density) { 16.dp.roundToPx() }
 
-        val positionProvider = remember(alignToEnd, clampMarginPx, dipPx) {
+        // The dip is applied as a draw offset below. Keeping it out of the provider means the popup is
+        // positioned once instead of being re-created and re-positioned on every animation frame.
+        val positionProvider = remember(alignToEnd, clampMarginPx) {
             FluidMorphPositionProvider(
                 alignToEnd = alignToEnd,
                 clampMarginPx = clampMarginPx,
-                liquidDipOffsetPx = dipPx,
+                liquidDipOffsetPx = 0,
                 onGeometryResolved = { tW, tH, above ->
                     triggerWpx = tW
                     triggerHpx = tH
@@ -446,6 +449,7 @@ fun GlassDropdownMenu(
                 // Visible Morphing Platter
                 GlassPanel(
                     modifier = modifier
+                        .offset { IntOffset(0, dipPx) }
                         .width(currentWidthDp)
                         .height(currentHeightDp),
                     shape = RoundedCornerShape(morphedRadiusDp),

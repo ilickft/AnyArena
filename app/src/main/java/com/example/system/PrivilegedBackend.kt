@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.os.Process
+import android.os.SystemClock
 import androidx.annotation.Keep
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,7 @@ import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 /**
@@ -33,22 +35,27 @@ class PrivilegedUserService @Keep constructor() : IPrivilegedService.Stub() {
     override fun getUid(): Int = Process.myUid()
 
     override fun executeCommand(command: String): String {
+        var process: java.lang.Process? = null
         return try {
-            val process = ProcessBuilder("sh", "-c", command)
+            val started = ProcessBuilder("sh", "-c", command)
                 .redirectErrorStream(true)
                 .start()
+            process = started
             val output = StringBuilder()
-            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
+            BufferedReader(InputStreamReader(started.inputStream)).use { reader ->
                 var line: String? = reader.readLine()
                 while (line != null) {
                     output.append(line).append('\n')
                     line = reader.readLine()
                 }
             }
-            val exitCode = process.waitFor()
+            val exitCode = started.waitFor()
             "EXIT:$exitCode\n${output.toString().trim()}"
         } catch (t: Throwable) {
             "EXIT:-1\nERROR:${t.message}"
+        } finally {
+            // Never leave a child process or its pipes behind.
+            runCatching { process?.destroy() }
         }
     }
 
@@ -107,12 +114,23 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
         ComponentName(context.packageName, PrivilegedUserService::class.java.name)
     )
         .daemon(false)
+        .tag("arena_privileged")
         .processNameSuffix("arena_privileged")
         .debuggable(BuildConfig.DEBUG)
         .version(BuildConfig.VERSION_CODE)
 
+    /**
+     * Every Shizuku user service is a whole extra JVM process (~100 MB). Binding again while a bind is still
+     * pending used to spawn duplicates (dozens of `arena_privileged` processes), so binds are single-flight.
+     */
+    private val bindInFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var lastBindAttemptMs = 0L
+
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            bindInFlight.set(false)
             if (binder != null && binder.pingBinder()) {
                 userService = IPrivilegedService.Stub.asInterface(binder)
                 _state.value = ShizukuConnectionState.READY_BOUND
@@ -122,6 +140,7 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
 
         override fun onServiceDisconnected(name: ComponentName?) {
             userService = null
+            bindInFlight.set(false)
             refreshState()
             onBinderLostCallback?.invoke()
         }
@@ -133,6 +152,7 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         userService = null
+        bindInFlight.set(false)
         refreshState()
         onBinderLostCallback?.invoke()
     }
@@ -193,11 +213,23 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
     }
 
     private fun bindUserService() {
+        if (userService != null) return
+        val now = SystemClock.elapsedRealtime()
+        if (!bindInFlight.compareAndSet(false, true)) {
+            // A bind is already pending. Only retry if it looks stuck.
+            if (now - lastBindAttemptMs < BIND_RETRY_MS) return
+        }
+        lastBindAttemptMs = now
         try {
             Shizuku.bindUserService(userServiceArgs, serviceConnection)
         } catch (t: Throwable) {
+            bindInFlight.set(false)
             _state.value = ShizukuConnectionState.RUNNING_PERMISSION_NEEDED
         }
+    }
+
+    private companion object {
+        const val BIND_RETRY_MS = 8_000L
     }
 
     override fun requestPermission(requestCode: Int) {
