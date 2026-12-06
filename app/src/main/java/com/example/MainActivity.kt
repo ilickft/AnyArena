@@ -28,9 +28,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.ArenaRootScreen
 import com.example.ui.ArenaViewModel
 import com.example.ui.components.GlassPanel
-import com.example.ui.overlay.CustomFloatingWindowChrome
-import com.example.ui.overlay.DraggableLiveHudOverlay
-import com.example.ui.overlay.FloatingNotesAndStopwatchOverlays
 import com.example.ui.screens.ArenaHomeScreen
 import com.example.ui.screens.ArenaSettingsScreen
 import com.example.ui.screens.ColdStartIntroScreen
@@ -54,6 +51,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.onMainActivityResumed()
+    }
+
+    override fun onPause() {
+        viewModel.onMainActivityPaused()
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingProfileIntent(intent)
@@ -69,12 +76,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
-    val context = LocalContext.current
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val rootScreen by viewModel.rootScreen.collectAsStateWithLifecycle()
     val settingsSubPage by viewModel.settingsSubPage.collectAsStateWithLifecycle()
     val games by viewModel.visibleGames.collectAsStateWithLifecycle()
     val allGames by viewModel.allGames.collectAsStateWithLifecycle()
+    val allProfiles by viewModel.allProfiles.collectAsStateWithLifecycle()
     val installedCandidates by viewModel.installedApps.collectAsStateWithLifecycle()
     val focusedIndex by viewModel.focusedGameIndex.collectAsStateWithLifecycle()
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
@@ -87,12 +94,8 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
     val activeProfileSheetPkg by viewModel.activeProfileSheetPkg.collectAsStateWithLifecycle()
     val showAddGamesDialog by viewModel.showAddGamesDialog.collectAsStateWithLifecycle()
     val showToolsDialog by viewModel.showToolsDialog.collectAsStateWithLifecycle()
-    val hudVisible by viewModel.hudOverlayVisible.collectAsStateWithLifecycle()
-    val notesVisible by viewModel.notesOverlayVisible.collectAsStateWithLifecycle()
-    val stopwatchVisible by viewModel.stopwatchOverlayVisible.collectAsStateWithLifecycle()
     val stopwatchSeconds by viewModel.stopwatchSeconds.collectAsStateWithLifecycle()
     val stopwatchRunning by viewModel.stopwatchRunning.collectAsStateWithLifecycle()
-    val openWindows by viewModel.openWindows.collectAsStateWithLifecycle()
     val freeformEnabled by viewModel.freeformEnabled.collectAsStateWithLifecycle()
     val recentSessions by viewModel.recentSessions.collectAsStateWithLifecycle()
     val noteText by viewModel.currentNoteText.collectAsStateWithLifecycle()
@@ -106,11 +109,16 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
         viewModel.refreshPermissionsAndCapabilities()
     }
 
+    val focusedGame = games.getOrNull(focusedIndex.coerceIn(0, (games.size - 1).coerceAtLeast(0)))
+    val ambientAccent = focusedGame?.let {
+        ArenaPaletteSeeds.SeedOptions[it.paletteIndex.coerceIn(0, ArenaPaletteSeeds.SeedOptions.lastIndex)]
+    } ?: ArenaPaletteSeeds.CyanSeed
+
     ArenaThemeProvider(
         themeMode = settings.themeMode,
         accentSource = settings.accentSource,
         customSeedIndex = settings.customSeedIndex,
-        ambientAccent = ArenaPaletteSeeds.CyanSeed,
+        ambientAccent = ambientAccent,
         blurLevel = settings.blurLevel,
         tintStrength = settings.tintStrength,
         cornerStep = settings.cornerStep,
@@ -157,7 +165,7 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                         snapshot = snapshot,
                         activeSessionPkg = activeSessionPkg,
                         capabilities = capabilities,
-                        getEffectiveProfile = { viewModel.getEffectiveProfileFor(it) },
+                        getEffectiveProfile = { pkg -> viewModel.resolveEffectiveProfile(pkg, allProfiles) },
                         activeProfileSheetPkg = activeProfileSheetPkg,
                         onOpenProfileSheet = { viewModel.openProfileSheet(it) },
                         onSaveProfile = { viewModel.saveProfile(it) },
@@ -196,7 +204,7 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                 }
 
                 ArenaRootScreen.SETTINGS -> {
-                    val globalProf = viewModel.getEffectiveProfileFor("__GLOBAL__")
+                    val globalProf = viewModel.resolveEffectiveProfile("__GLOBAL__", allProfiles)
                     ArenaSettingsScreen(
                         currentSubPage = settingsSubPage,
                         onSelectSubPage = { viewModel.openSettings(it) },
@@ -205,6 +213,7 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                         onUpdateSettings = { transform -> viewModel.viewModelScopeLaunchSettings(transform) },
                         globalProfile = globalProf,
                         onSaveGlobalProfile = { viewModel.saveProfile(it.copy(packageName = "__GLOBAL__", useGlobalDefaults = false)) },
+                        onResetAllGamesToGlobal = { viewModel.resetAllGamesToGlobalDefaults() },
                         shizukuState = shizukuState,
                         capabilities = capabilities,
                         snapshot = snapshot,
@@ -219,55 +228,9 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                 }
             }
 
-            // Auxiliary Overlay Layer (Floating Window Chrome, Draggable HUD, Notes & Stopwatch)
-            // Note per Addendum 6.1: InGameEdgeSidebarOverlay is NEVER composed in MainActivity;
-            // it lives exclusively as a real TYPE_APPLICATION_OVERLAY window owned by OverlayController/ArenaService.
-            if (rootScreen == ArenaRootScreen.HOME || rootScreen == ArenaRootScreen.SETTINGS) {
-                openWindows.forEach { win ->
-                    CustomFloatingWindowChrome(
-                        window = win,
-                        onMoveResize = { l, t, w, h -> viewModel.moveResizeFloatingWindow(win.packageName, l, t, w, h) },
-                        onSnapPreset = { preset -> viewModel.snapFloatingWindow(win.packageName, preset) },
-                        onToggleMinimize = { viewModel.windows.toggleMinimize(win.packageName) },
-                        onOpacityChange = { viewModel.windows.updateWindowOpacity(win.packageName, it) },
-                        onTogglePin = { viewModel.windows.togglePinOnTop(win.packageName) },
-                        onLaunchRealApp = {
-                            runCatching {
-                                val intent = context.packageManager.getLaunchIntentForPackage(win.packageName)?.apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                if (intent != null) context.startActivity(intent)
-                            }
-                        },
-                        onClose = { viewModel.windows.closeWindow(win.packageName) }
-                    )
-                }
-
-                if (hudVisible) {
-                    DraggableLiveHudOverlay(
-                        metrics = metrics,
-                        compactLine = settings.hudCompactLine,
-                        opacity = settings.hudOpacity,
-                        onSwitchLayout = {
-                            viewModel.viewModelScopeLaunchSettings { it.copy(hudCompactLine = !it.hudCompactLine) }
-                        },
-                        onClose = { viewModel.setHudVisible(false) }
-                    )
-                }
-
-                FloatingNotesAndStopwatchOverlays(
-                    showNotes = notesVisible,
-                    noteText = noteText,
-                    onNoteTextChange = { viewModel.updateNoteContent(it) },
-                    onCloseNotes = { viewModel.setNotesVisible(false) },
-                    showStopwatch = stopwatchVisible,
-                    elapsedSeconds = stopwatchSeconds,
-                    isRunning = stopwatchRunning,
-                    onToggleStartPause = { viewModel.toggleStopwatchStartPause() },
-                    onResetStopwatch = { viewModel.resetStopwatch() },
-                    onCloseStopwatch = { viewModel.setStopwatchVisible(false) }
-                )
-            }
+            // Note: InGameEdgeSidebarOverlay and DraggableLiveHudOverlay (Stats Overlay) are NEVER composed
+            // inside MainActivity. They live exclusively as real TYPE_APPLICATION_OVERLAY windows owned by
+            // InGameOverlayWindowController / ArenaService and are shown ONLY in-game when enabled.
 
             // 400ms "Game mode on" / Restore confirmation glass banner
             AnimatedVisibility(

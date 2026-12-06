@@ -129,6 +129,10 @@ class InGameOverlayWindowController(
     private var panelWindowLp: WindowManager.LayoutParams? = null
     private var panelLifecycleOwner: OverlayComposeLifecycleOwner? = null
 
+    private var hudWindowView: ComposeView? = null
+    private var hudWindowLp: WindowManager.LayoutParams? = null
+    private var hudLifecycleOwner: OverlayComposeLifecycleOwner? = null
+
     private var auxOverlayView: ComposeView? = null
     private var auxOverlayLp: WindowManager.LayoutParams? = null
     private var auxLifecycleOwner: OverlayComposeLifecycleOwner? = null
@@ -162,6 +166,7 @@ class InGameOverlayWindowController(
     private val _noteText = MutableStateFlow("")
     private val _panelStatusBanner = MutableStateFlow<String?>(null)
     private val _sevenDayPlaytimeMinutes = MutableStateFlow(0)
+    private var lastObservedSessionPkg: String? = null
 
     fun ensureObservingSession() {
         if (sessionObserverJob?.isActive == true) return
@@ -209,8 +214,20 @@ class InGameOverlayWindowController(
                         } else {
                             specific
                         }
+                        val prevProf = _activeProfile.value
                         _activeProfile.value = eff
                         _activeGameEntity.value = games.firstOrNull { it.packageName == activePkg }
+
+                        if (lastObservedSessionPkg != activePkg || prevProf.hudEnabled != eff.hudEnabled) {
+                            lastObservedSessionPkg = activePkg
+                            _hudVisible.value = eff.hudEnabled
+                        }
+                        if (safetyNet.isInGameOverlayVisible.value && Settings.canDrawOverlays(context)) {
+                            ensureOverlaysAttachedAndVisible()
+                        }
+                    } else {
+                        lastObservedSessionPkg = null
+                        _hudVisible.value = false
                     }
                 }
             }
@@ -231,22 +248,19 @@ class InGameOverlayWindowController(
                 }
             }
             launch {
+                _hudVisible.collect {
+                    syncHudWindowVisibility()
+                }
+            }
+            launch {
                 combine(
-                    _hudVisible,
                     _notesVisible,
                     _stopwatchVisible,
                     windows.openWindows
-                ) { hud, notes, sw, wins ->
-                    hud || notes || sw || wins.isNotEmpty()
-                }.collect { hasAuxContent ->
-                    val visibleInGame = safetyNet.isInGameOverlayVisible.value &&
-                        safetyNet.activeSessionPackage.value != null &&
-                        Settings.canDrawOverlays(context)
-                    if (hasAuxContent && visibleInGame) {
-                        ensureAuxOverlayAttached()
-                    } else {
-                        removeAuxOverlay()
-                    }
+                ) { notes, sw, wins ->
+                    notes || sw || wins.isNotEmpty()
+                }.collect {
+                    syncAuxOverlayVisibility()
                 }
             }
         }
@@ -277,6 +291,9 @@ class InGameOverlayWindowController(
 
     fun setHudVisible(visible: Boolean) {
         _hudVisible.value = visible
+        mainScope.launch {
+            syncHudWindowVisibility()
+        }
     }
 
     fun setNotesVisible(visible: Boolean) {
@@ -342,19 +359,27 @@ class InGameOverlayWindowController(
 
     private fun ensureOverlaysAttachedAndVisible() {
         if (!Settings.canDrawOverlays(context)) return
-        if (!_activeProfile.value.sidebarEnabled) return
-        ensureHandleWindowAttached()
-        handleWindowView?.visibility = if (_isPanelOpen.value) View.GONE else View.VISIBLE
-        if (_isPanelOpen.value) {
-            ensurePanelWindowAttached()
-            panelWindowView?.visibility = View.VISIBLE
+        if (_activeProfile.value.sidebarEnabled) {
+            ensureHandleWindowAttached()
+            handleWindowView?.visibility = if (_isPanelOpen.value) View.GONE else View.VISIBLE
+            if (_isPanelOpen.value) {
+                ensurePanelWindowAttached()
+                panelWindowView?.visibility = View.VISIBLE
+            }
+        } else {
+            _isPanelOpen.value = false
+            removePanelWindow()
+            removeHandleWindow()
         }
+        syncHudWindowVisibility()
+        syncAuxOverlayVisibility()
     }
 
     private fun setOverlaysTemporarilyHidden() {
         _isPanelOpen.value = false
         removePanelWindow()
         handleWindowView?.visibility = View.GONE
+        removeHudWindow()
         removeAuxOverlay()
     }
 
@@ -363,6 +388,30 @@ class InGameOverlayWindowController(
             _isPanelOpen.value = false
             removePanelWindow()
             removeHandleWindow()
+            removeHudWindow()
+            removeAuxOverlay()
+        }
+    }
+
+    private fun syncHudWindowVisibility() {
+        val visibleInGame = safetyNet.isInGameOverlayVisible.value &&
+            safetyNet.activeSessionPackage.value != null &&
+            Settings.canDrawOverlays(context)
+        if (_hudVisible.value && visibleInGame) {
+            ensureHudWindowAttached()
+        } else {
+            removeHudWindow()
+        }
+    }
+
+    private fun syncAuxOverlayVisibility() {
+        val hasAuxContent = _notesVisible.value || _stopwatchVisible.value || windows.openWindows.value.isNotEmpty()
+        val visibleInGame = safetyNet.isInGameOverlayVisible.value &&
+            safetyNet.activeSessionPackage.value != null &&
+            Settings.canDrawOverlays(context)
+        if (hasAuxContent && visibleInGame) {
+            ensureAuxOverlayAttached()
+        } else {
             removeAuxOverlay()
         }
     }
@@ -685,19 +734,41 @@ class InGameOverlayWindowController(
                             }
                         },
                         onUpdateProfile = { updated ->
-                            _activeProfile.value = updated
+                            val wasUsingGlobal = _activeProfile.value.useGlobalDefaults
                             ioScope.launch {
-                                database.dao().upsertProfile(updated)
-                                val activePkg = safetyNet.activeSessionPackage.value
-                                if (activePkg != null) {
+                                val activePkg = safetyNet.activeSessionPackage.value ?: updated.packageName
+                                val effectiveToApply = if (!wasUsingGlobal && updated.useGlobalDefaults) {
+                                    // User explicitly switched from Custom to "Use Global Defaults"
+                                    val global = database.dao().getProfile("__GLOBAL__")
+                                        ?: ProfileEntity(packageName = "__GLOBAL__", useGlobalDefaults = false)
+                                    val synced = global.copy(packageName = activePkg, useGlobalDefaults = true)
+                                    database.dao().upsertProfile(synced)
+                                    synced
+                                } else if (updated.useGlobalDefaults) {
+                                    // Editing while in Global mode updates both __GLOBAL__ and activePkg
+                                    val globalCopy = updated.copy(packageName = "__GLOBAL__", useGlobalDefaults = false)
+                                    val pkgCopy = updated.copy(packageName = activePkg, useGlobalDefaults = true)
+                                    database.dao().upsertProfile(globalCopy)
+                                    database.dao().upsertProfile(pkgCopy)
+                                    pkgCopy
+                                } else {
+                                    // Custom per-game override
+                                    val customCopy = updated.copy(packageName = activePkg, useGlobalDefaults = false)
+                                    database.dao().upsertProfile(customCopy)
+                                    customCopy
+                                }
+                                _activeProfile.value = effectiveToApply
+                                if (safetyNet.activeSessionPackage.value != null) {
                                     safetyNet.startSessionAndApplyProfile(
                                         activePkg,
                                         activeGame?.title ?: activePkg,
-                                        updated
+                                        effectiveToApply
                                     )
                                 }
                             }
-                            showPanelBanner("Applied profile setting")
+                            showPanelBanner(
+                                if (updated.useGlobalDefaults) "Applied to Global profile" else "Applied custom profile setting"
+                            )
                         },
                         onLaunchFloatingWindow = { pkg, title, openNewInstance ->
                             // Addendum 7.2 & 7.6: Close panel, wait ~180 ms, launch freeform with saved/default bounds
@@ -737,10 +808,21 @@ class InGameOverlayWindowController(
                         },
                         onProbeNetworkAndToggleLowLatency = {
                             val nextLock = !activeProf.wifiLowLatencyLock
-                            val updated = activeProf.copy(wifiLowLatencyLock = nextLock, useGlobalDefaults = false)
+                            val updated = activeProf.copy(wifiLowLatencyLock = nextLock)
                             _activeProfile.value = updated
                             ioScope.launch {
+                                if (updated.useGlobalDefaults) {
+                                    database.dao().upsertProfile(updated.copy(packageName = "__GLOBAL__", useGlobalDefaults = false))
+                                }
                                 database.dao().upsertProfile(updated)
+                                val activePkg = safetyNet.activeSessionPackage.value
+                                if (activePkg != null) {
+                                    safetyNet.startSessionAndApplyProfile(
+                                        activePkg,
+                                        activeGame?.title ?: activePkg,
+                                        updated
+                                    )
+                                }
                                 val ms = sampler.probeLatencyEndpoint(cfg.latencyEndpoint)
                                 showPanelBanner(
                                     "Wi-Fi Low-Latency ${if (nextLock) "ON" else "OFF"} • Ping: ${ms?.let { "${it}ms" } ?: "—"}"
@@ -748,8 +830,18 @@ class InGameOverlayWindowController(
                             }
                         },
                         onToggleHud = {
-                            _hudVisible.value = !_hudVisible.value
-                            showPanelBanner(if (_hudVisible.value) "System status HUD ON" else "System status HUD OFF")
+                            val nextHud = !_hudVisible.value
+                            _hudVisible.value = nextHud
+                            syncHudWindowVisibility()
+                            val updated = activeProf.copy(hudEnabled = nextHud)
+                            _activeProfile.value = updated
+                            ioScope.launch {
+                                if (updated.useGlobalDefaults) {
+                                    database.dao().upsertProfile(updated.copy(packageName = "__GLOBAL__", useGlobalDefaults = false))
+                                }
+                                database.dao().upsertProfile(updated)
+                            }
+                            showPanelBanner(if (nextHud) "System status HUD ON" else "System status HUD OFF")
                         },
                         onToggleNotes = {
                             _notesVisible.value = !_notesVisible.value
@@ -877,7 +969,113 @@ class InGameOverlayWindowController(
     }
 
     /**
-     * Auxiliary non-focusable overlay window for Draggable HUD, Custom Floating Window Chrome,
+     * Dedicated compact `WRAP_CONTENT` in-game overlay window (`TYPE_APPLICATION_OVERLAY`) for the
+     * Live Stats HUD. Strictly OFF by default (`hudEnabled = false`), never composed in MainActivity,
+     * and only attached while in an active game session when explicitly enabled.
+     */
+    private fun ensureHudWindowAttached() {
+        if (hudWindowView != null || !Settings.canDrawOverlays(context)) return
+        val lifecycleOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
+        hudLifecycleOwner = lifecycleOwner
+
+        val density = context.resources.displayMetrics.density
+        val initialX = if (_activeProfile.value.centerOverlayEnabled) {
+            (180f * density).roundToInt()
+        } else {
+            (20f * density).roundToInt()
+        }
+        val initialY = (44f * density).roundToInt()
+
+        val composeView = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeViewModelStoreOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setContent {
+                val cfg by _currentSettings.collectAsState()
+                val activeProf by _activeProfile.collectAsState()
+                val metrics by sampler.metrics.collectAsState()
+
+                ArenaThemeProvider(
+                    themeMode = cfg.themeMode,
+                    accentSource = cfg.accentSource,
+                    customSeedIndex = cfg.customSeedIndex,
+                    ambientAccent = ArenaPaletteSeeds.CyanSeed,
+                    blurLevel = cfg.blurLevel,
+                    tintStrength = cfg.tintStrength,
+                    cornerStep = cfg.cornerStep,
+                    motionSpeed = cfg.motionSpeed
+                ) {
+                    DraggableLiveHudOverlay(
+                        metrics = metrics,
+                        compactLine = cfg.hudCompactLine,
+                        opacity = cfg.hudOpacity,
+                        centerAligned = activeProf.centerOverlayEnabled,
+                        useWindowPosition = true,
+                        onDragHudBy = { dx, dy ->
+                            val view = hudWindowView ?: return@DraggableLiveHudOverlay
+                            val lp = hudWindowLp ?: return@DraggableLiveHudOverlay
+                            val bounds = windowManager.currentWindowMetrics.bounds
+                            val maxX = (bounds.width() - (120f * density).roundToInt()).coerceAtLeast(0)
+                            val maxY = (bounds.height() - (48f * density).roundToInt()).coerceAtLeast(0)
+                            lp.x = (lp.x + dx.roundToInt()).coerceIn(0, maxX)
+                            lp.y = (lp.y + dy.roundToInt()).coerceIn(0, maxY)
+                            runCatching { windowManager.updateViewLayout(view, lp) }
+                        },
+                        onSwitchLayout = {
+                            ioScope.launch {
+                                preferences.updateSettings { it.copy(hudCompactLine = !it.hudCompactLine) }
+                            }
+                        },
+                        onClose = {
+                            _hudVisible.value = false
+                            removeHudWindow()
+                            val updated = _activeProfile.value.copy(hudEnabled = false)
+                            _activeProfile.value = updated
+                            ioScope.launch {
+                                if (updated.useGlobalDefaults) {
+                                    database.dao().upsertProfile(updated.copy(packageName = "__GLOBAL__", useGlobalDefaults = false))
+                                }
+                                database.dao().upsertProfile(updated)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = initialX
+            y = initialY
+            title = "AnyArenaLiveStatsHud"
+        }
+
+        runCatching {
+            windowManager.addView(composeView, lp)
+            hudWindowView = composeView
+            hudWindowLp = lp
+        }
+    }
+
+    private fun removeHudWindow() {
+        val view = hudWindowView ?: return
+        hudWindowView = null
+        hudWindowLp = null
+        runCatching { windowManager.removeViewImmediate(view) }
+        hudLifecycleOwner?.onDestroy()
+        hudLifecycleOwner = null
+    }
+
+    /**
+     * Auxiliary non-focusable overlay window for Custom Floating Window Chrome,
      * Notes, and Stopwatch while in-game.
      */
     private fun ensureAuxOverlayAttached() {
@@ -894,7 +1092,6 @@ class InGameOverlayWindowController(
                 val activeProf by _activeProfile.collectAsState()
                 val metrics by sampler.metrics.collectAsState()
                 val openWins by windows.openWindows.collectAsState()
-                val hudOn by _hudVisible.collectAsState()
                 val notesOn by _notesVisible.collectAsState()
                 val swOn by _stopwatchVisible.collectAsState()
                 val swSec by _stopwatchSeconds.collectAsState()
@@ -913,7 +1110,7 @@ class InGameOverlayWindowController(
                 ) {
                     InGameAuxiliaryOverlaysLayer(
                         openWindows = openWins,
-                        hudVisible = hudOn,
+                        hudVisible = false,
                         centerOverlayEnabled = activeProf.centerOverlayEnabled,
                         metrics = metrics,
                         compactLine = cfg.hudCompactLine,

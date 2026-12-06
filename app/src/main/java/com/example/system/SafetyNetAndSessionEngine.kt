@@ -68,6 +68,9 @@ class SafetyNetAndSessionEngine(
     private val _currentForegroundPackage = MutableStateFlow<String?>(null)
     val currentForegroundPackage: StateFlow<String?> = _currentForegroundPackage.asStateFlow()
 
+    private val _isAnyArenaInForeground = MutableStateFlow(false)
+    val isAnyArenaInForeground: StateFlow<Boolean> = _isAnyArenaInForeground.asStateFlow()
+
     private val _lastStatusMessage = MutableStateFlow<String?>(null)
     val lastStatusMessage: StateFlow<String?> = _lastStatusMessage.asStateFlow()
 
@@ -75,8 +78,39 @@ class SafetyNetAndSessionEngine(
     private var outsideGameSinceMs: Long = 0L
 
     /**
+     * Called from MainActivity.onResume / onPause so in-game overlays (Sidebar handle, panel, Live Stats HUD)
+     * are strictly hidden whenever AnyArena itself is on screen, and immediately visible when transitioning
+     * into the active game session.
+     */
+    fun setAnyArenaInForeground(inForeground: Boolean) {
+        _isAnyArenaInForeground.value = inForeground
+        if (inForeground) {
+            _isInGameOverlayVisible.value = false
+        } else if (_activeSessionPackage.value != null) {
+            _isInGameOverlayVisible.value = true
+            outsideGameSinceMs = 0L
+        }
+    }
+
+    /**
+     * Ensures that if a previous build left a lingering `wm size` or `wm density` override when no session
+     * is active, the device is immediately restored to Native resolution and density.
+     */
+    suspend fun resetStaleDisplayOverridesOnStartup() = mutex.withLock {
+        val snap = preferences.getSnapshotImmediate()
+        if (!snap.hasActiveOverride && backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val wmOut = backend.runShell("wm size && wm density").output
+            if (wmOut.contains("Override size:", ignoreCase = true) ||
+                wmOut.contains("Override density:", ignoreCase = true)
+            ) {
+                backend.runShell("wm size reset; wm density reset")
+            }
+        }
+    }
+
+    /**
      * Snapshot current display & system settings into DataStore BEFORE applying any tweak,
-     * then apply the profile.
+     * then apply the profile (including reverting to Native / default when a setting is turned OFF).
      */
     suspend fun startSessionAndApplyProfile(
         packageName: String,
@@ -84,23 +118,31 @@ class SafetyNetAndSessionEngine(
         profile: ProfileEntity
     ): Boolean = mutex.withLock {
         val existingSnap = preferences.getSnapshotImmediate()
-        if (!existingSnap.hasActiveOverride) {
+        val snap = if (!existingSnap.hasActiveOverride) {
             val captured = captureOriginalSnapshot(packageName)
             preferences.saveSnapshot(captured)
+            captured
+        } else {
+            existingSnap
         }
 
         val shizukuReady = backend.state.value == ShizukuConnectionState.READY_BOUND
         val commands = mutableListOf<String>()
 
-        // 1. Resolution & Density (wm size / wm density)
-        if (shizukuReady && profile.resolutionPreset != "OFF") {
-            val sizePart = profile.resolutionPreset.substringBefore("@")
-            val densityPart = profile.resolutionPreset.substringAfter("@", "")
-            if (sizePart.contains("x")) {
-                commands.add("wm size $sizePart")
-            }
-            if (densityPart.isNotBlank()) {
-                commands.add("wm density $densityPart")
+        // 1. Resolution & Density (wm size / wm density) — "OFF" restores Native resolution & density
+        if (shizukuReady) {
+            if (profile.resolutionPreset != "OFF") {
+                val sizePart = profile.resolutionPreset.substringBefore("@")
+                val densityPart = profile.resolutionPreset.substringAfter("@", "")
+                if (sizePart.contains("x")) {
+                    commands.add("wm size $sizePart")
+                }
+                if (densityPart.isNotBlank()) {
+                    commands.add("wm density $densityPart")
+                }
+            } else {
+                commands.add("wm size reset")
+                commands.add("wm density reset")
             }
         }
 
@@ -113,50 +155,104 @@ class SafetyNetAndSessionEngine(
             commands.add("cmd game mode $modeNum $packageName")
         }
 
-        // 3. Refresh-rate lock
+        // 3. Refresh-rate lock (0 = Auto / restore original)
+        val cr = context.contentResolver
         if (profile.refreshRateLockHz > 0) {
             val hz = profile.refreshRateLockHz
             if (Settings.System.canWrite(context)) {
                 runCatching {
-                    Settings.System.putFloat(context.contentResolver, "peak_refresh_rate", hz.toFloat())
-                    Settings.System.putFloat(context.contentResolver, "min_refresh_rate", hz.toFloat())
+                    Settings.System.putFloat(cr, "peak_refresh_rate", hz.toFloat())
+                    Settings.System.putFloat(cr, "min_refresh_rate", hz.toFloat())
                 }
             } else if (shizukuReady) {
                 commands.add("settings put system peak_refresh_rate $hz.0")
                 commands.add("settings put system min_refresh_rate $hz.0")
             }
+        } else {
+            if (snap.originalPeakRefreshRate.isNotBlank()) {
+                if (Settings.System.canWrite(context)) {
+                    runCatching { Settings.System.putString(cr, "peak_refresh_rate", snap.originalPeakRefreshRate) }
+                } else if (shizukuReady) {
+                    commands.add("settings put system peak_refresh_rate ${snap.originalPeakRefreshRate}")
+                }
+            }
+            if (snap.originalMinRefreshRate.isNotBlank()) {
+                if (Settings.System.canWrite(context)) {
+                    runCatching { Settings.System.putString(cr, "min_refresh_rate", snap.originalMinRefreshRate) }
+                } else if (shizukuReady) {
+                    commands.add("settings put system min_refresh_rate ${snap.originalMinRefreshRate}")
+                }
+            }
         }
 
         // 4. Focus controls (DND, Heads-Up suppression, Rotation lock, Brightness lock)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (profile.dndEnabled) {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (nm.isNotificationPolicyAccessGranted) {
-                runCatching { nm. setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY) }
+                runCatching { nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY) }
             } else if (shizukuReady) {
                 commands.add("cmd notification set_dnd priority")
             }
+        } else {
+            if (nm.isNotificationPolicyAccessGranted) {
+                val targetFilter = if (snap.originalInterruptionFilter != -1) {
+                    snap.originalInterruptionFilter
+                } else {
+                    NotificationManager.INTERRUPTION_FILTER_ALL
+                }
+                runCatching { nm.setInterruptionFilter(targetFilter) }
+            } else if (shizukuReady) {
+                commands.add("cmd notification set_dnd off")
+            }
         }
-        if (profile.suppressHeadsUp && shizukuReady) {
-            commands.add("settings put global heads_up_notifications_enabled 0")
+
+        if (shizukuReady) {
+            if (profile.suppressHeadsUp) {
+                commands.add("settings put global heads_up_notifications_enabled 0")
+            } else {
+                val origHeadsUp = if (snap.originalHeadsUpEnabled != -1) snap.originalHeadsUpEnabled else 1
+                commands.add("settings put global heads_up_notifications_enabled $origHeadsUp")
+            }
         }
+
         if (profile.rotationLockLandscape) {
             if (Settings.System.canWrite(context)) {
-                runCatching { Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) }
+                runCatching { Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) }
             } else if (shizukuReady) {
                 commands.add("settings put system accelerometer_rotation 0")
             }
+        } else {
+            val origRot = if (snap.originalAccelerometerRotation != -1) snap.originalAccelerometerRotation else 1
+            if (Settings.System.canWrite(context)) {
+                runCatching { Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, origRot) }
+            } else if (shizukuReady) {
+                commands.add("settings put system accelerometer_rotation $origRot")
+            }
         }
+
         if (profile.brightnessLock) {
             if (Settings.System.canWrite(context)) {
                 runCatching {
                     Settings.System.putInt(
-                        context.contentResolver,
+                        cr,
                         Settings.System.SCREEN_BRIGHTNESS_MODE,
                         Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
                     )
                 }
             } else if (shizukuReady) {
                 commands.add("settings put system screen_brightness_mode 0")
+            }
+        } else if (snap.originalAutoBrightnessMode != -1) {
+            if (Settings.System.canWrite(context)) {
+                runCatching {
+                    Settings.System.putInt(
+                        cr,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE,
+                        snap.originalAutoBrightnessMode
+                    )
+                }
+            } else if (shizukuReady) {
+                commands.add("settings put system screen_brightness_mode ${snap.originalAutoBrightnessMode}")
             }
         }
 
@@ -167,6 +263,8 @@ class SafetyNetAndSessionEngine(
         // 5. Wi-Fi Low-Latency Lock
         if (profile.wifiLowLatencyLock) {
             acquireWifiLowLatencyLock()
+        } else {
+            releaseWifiLowLatencyLock()
         }
 
         // 6. Optional RAM boost
@@ -175,9 +273,11 @@ class SafetyNetAndSessionEngine(
         }
 
         _activeSessionPackage.value = packageName
-        _activeSessionStartMs.value = System.currentTimeMillis()
+        if (_activeSessionStartMs.value == 0L) {
+            _activeSessionStartMs.value = System.currentTimeMillis()
+        }
         _currentForegroundPackage.value = packageName
-        _isInGameOverlayVisible.value = true
+        _isInGameOverlayVisible.value = !_isAnyArenaInForeground.value
         outsideGameSinceMs = 0L
         _lastStatusMessage.value = context.getString(R.string.overlay_game_mode_on)
         ArenaService.startOrUpdate(context, gameTitle)
@@ -354,12 +454,28 @@ class SafetyNetAndSessionEngine(
             _isInGameOverlayVisible.value = false
             return
         }
+
+        // If AnyArena itself is currently in the foreground (e.g., launching a game or inspecting settings),
+        // strictly hide all in-game overlays (sidebar handle, panel, Live Stats HUD).
+        if (_isAnyArenaInForeground.value) {
+            _isInGameOverlayVisible.value = false
+            outsideGameSinceMs = 0L
+            return
+        }
+
         val currentFg = detectForegroundPackage()
         if (currentFg == null) {
-            // If UsageStats hasn't emitted a new event within the last 5s, the current game is still resumed
+            // If UsageStats has no new event and AnyArena is not in the foreground, the launched game is active
+            _isInGameOverlayVisible.value = true
+            outsideGameSinceMs = 0L
             return
         }
         _currentForegroundPackage.value = currentFg
+
+        if (currentFg == context.packageName) {
+            _isInGameOverlayVisible.value = false
+            return
+        }
 
         val isGameOrHelperWindowOnTop =
             currentFg == activePkg ||
@@ -370,7 +486,7 @@ class SafetyNetAndSessionEngine(
             _isInGameOverlayVisible.value = true
             outsideGameSinceMs = 0L
         } else {
-            // Hide immediately when in AnyArena itself, on the launcher, or in a non-session app (Addendum 6.1)
+            // Hide immediately when on the launcher or in a non-session app (Addendum 6.1)
             _isInGameOverlayVisible.value = false
             val now = System.currentTimeMillis()
             if (outsideGameSinceMs == 0L) {
@@ -420,7 +536,7 @@ class SafetyNetAndSessionEngine(
         return runCatching {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
             val end = System.currentTimeMillis()
-            val events = usm.queryEvents(end - 5_000L, end)
+            val events = usm.queryEvents(end - 60_000L, end)
             val event = UsageEvents.Event()
             var lastPkg: String? = null
             while (events.hasNextEvent()) {

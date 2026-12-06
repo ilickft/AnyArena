@@ -593,9 +593,11 @@ fun ArenaHomeScreen(
             val targetPkg = activeProfileSheetPkg ?: return@AnimatedVisibility
             val targetGame = allGamesUnfiltered.firstOrNull { it.packageName == targetPkg }
             val profile = getEffectiveProfile(targetPkg)
+            val globalProfile = getEffectiveProfile("__GLOBAL__")
             PerGameProfileGlassSheet(
                 game = targetGame,
                 profile = profile,
+                globalProfile = globalProfile,
                 capabilities = capabilities,
                 onSaveProfile = onSaveProfile,
                 onPickCover = { uriStr -> onPickCustomCover(targetPkg, uriStr) },
@@ -968,6 +970,7 @@ private fun GameListViewRow(
 fun PerGameProfileGlassSheet(
     game: GameEntity?,
     profile: ProfileEntity,
+    globalProfile: ProfileEntity,
     capabilities: Map<FeatureKey, FeatureCapability>,
     onSaveProfile: (ProfileEntity) -> Unit,
     onPickCover: (String?) -> Unit,
@@ -1075,9 +1078,18 @@ fun PerGameProfileGlassSheet(
             if (draft.packageName != "__GLOBAL__") {
                 GlassDropdownToggleItem(
                     title = stringResource(R.string.profile_use_global),
+                    subtitle = if (draft.useGlobalDefaults) {
+                        "Using Global Defaults (changes below apply to all apps on Global)"
+                    } else {
+                        "Custom per-game override active for this app only"
+                    },
                     checked = draft.useGlobalDefaults,
-                    onCheckedChange = {
-                        draft = draft.copy(useGlobalDefaults = it)
+                    onCheckedChange = { useGlobal ->
+                        draft = if (useGlobal) {
+                            globalProfile.copy(packageName = draft.packageName, useGlobalDefaults = true)
+                        } else {
+                            draft.copy(useGlobalDefaults = false)
+                        }
                         onSaveProfile(draft)
                     }
                 )
@@ -1099,7 +1111,7 @@ fun PerGameProfileGlassSheet(
                 enabled = wmCap?.available != false,
                 disabledReason = wmCap?.reason,
                 onValueSelected = { presetCode ->
-                    draft = draft.copy(resolutionPreset = presetCode, useGlobalDefaults = false)
+                    draft = draft.copy(resolutionPreset = presetCode)
                     onSaveProfile(draft)
                 }
             )
@@ -1117,7 +1129,7 @@ fun PerGameProfileGlassSheet(
                 enabled = gameModeCap?.available != false,
                 disabledReason = gameModeCap?.reason,
                 onValueSelected = { mode ->
-                    draft = draft.copy(gameMode = mode, useGlobalDefaults = false)
+                    draft = draft.copy(gameMode = mode)
                     onSaveProfile(draft)
                 }
             )
@@ -1136,7 +1148,7 @@ fun PerGameProfileGlassSheet(
                 enabled = downscaleCap?.available != false,
                 disabledReason = downscaleCap?.reason,
                 onValueSelected = { factor ->
-                    draft = draft.copy(downscaleFactor = factor, useGlobalDefaults = false)
+                    draft = draft.copy(downscaleFactor = factor)
                     onSaveProfile(draft)
                 }
             )
@@ -1155,7 +1167,7 @@ fun PerGameProfileGlassSheet(
                 enabled = fpsCapInfo?.available != false,
                 disabledReason = fpsCapInfo?.reason,
                 onValueSelected = { fps ->
-                    draft = draft.copy(fpsCap = fps, useGlobalDefaults = false)
+                    draft = draft.copy(fpsCap = fps)
                     onSaveProfile(draft)
                 }
             )
@@ -1174,7 +1186,7 @@ fun PerGameProfileGlassSheet(
                 enabled = refreshCap?.available != false,
                 disabledReason = refreshCap?.reason,
                 onValueSelected = { hz ->
-                    draft = draft.copy(refreshRateLockHz = hz, useGlobalDefaults = false)
+                    draft = draft.copy(refreshRateLockHz = hz)
                     onSaveProfile(draft)
                 }
             )
@@ -1185,7 +1197,7 @@ fun PerGameProfileGlassSheet(
                 title = stringResource(R.string.profile_dnd_toggle),
                 checked = draft.dndEnabled,
                 onCheckedChange = {
-                    draft = draft.copy(dndEnabled = it, useGlobalDefaults = false)
+                    draft = draft.copy(dndEnabled = it)
                     onSaveProfile(draft)
                 }
             )
@@ -1194,7 +1206,7 @@ fun PerGameProfileGlassSheet(
                 title = stringResource(R.string.profile_headsup_toggle),
                 checked = draft.suppressHeadsUp,
                 onCheckedChange = {
-                    draft = draft.copy(suppressHeadsUp = it, useGlobalDefaults = false)
+                    draft = draft.copy(suppressHeadsUp = it)
                     onSaveProfile(draft)
                 }
             )
@@ -1203,7 +1215,7 @@ fun PerGameProfileGlassSheet(
                 title = stringResource(R.string.profile_rotation_toggle),
                 checked = draft.rotationLockLandscape,
                 onCheckedChange = {
-                    draft = draft.copy(rotationLockLandscape = it, useGlobalDefaults = false)
+                    draft = draft.copy(rotationLockLandscape = it)
                     onSaveProfile(draft)
                 }
             )
@@ -1212,7 +1224,7 @@ fun PerGameProfileGlassSheet(
                 title = stringResource(R.string.profile_brightness_toggle),
                 checked = draft.brightnessLock,
                 onCheckedChange = {
-                    draft = draft.copy(brightnessLock = it, useGlobalDefaults = false)
+                    draft = draft.copy(brightnessLock = it)
                     onSaveProfile(draft)
                 }
             )
@@ -1221,7 +1233,7 @@ fun PerGameProfileGlassSheet(
                 title = stringResource(R.string.profile_memory_toggle),
                 checked = draft.freeMemoryOnLaunch,
                 onCheckedChange = {
-                    draft = draft.copy(freeMemoryOnLaunch = it, useGlobalDefaults = false)
+                    draft = draft.copy(freeMemoryOnLaunch = it)
                     onSaveProfile(draft)
                 }
             )
@@ -1230,16 +1242,17 @@ fun PerGameProfileGlassSheet(
                 title = stringResource(R.string.profile_wifi_low_latency),
                 checked = draft.wifiLowLatencyLock,
                 onCheckedChange = {
-                    draft = draft.copy(wifiLowLatencyLock = it, useGlobalDefaults = false)
+                    draft = draft.copy(wifiLowLatencyLock = it)
                     onSaveProfile(draft)
                 }
             )
             GlassInsetDivider()
             GlassDropdownToggleItem(
                 title = stringResource(R.string.profile_hud_toggle),
+                subtitle = "Shown in-game only when enabled (off by default)",
                 checked = draft.hudEnabled,
                 onCheckedChange = {
-                    draft = draft.copy(hudEnabled = it, useGlobalDefaults = false)
+                    draft = draft.copy(hudEnabled = it)
                     onSaveProfile(draft)
                 }
             )
@@ -1249,7 +1262,7 @@ fun PerGameProfileGlassSheet(
                 subtitle = "Disable if this game pauses when a floating window takes focus",
                 checked = draft.allowFloatingWindows,
                 onCheckedChange = {
-                    draft = draft.copy(allowFloatingWindows = it, useGlobalDefaults = false)
+                    draft = draft.copy(allowFloatingWindows = it)
                     onSaveProfile(draft)
                 }
             )

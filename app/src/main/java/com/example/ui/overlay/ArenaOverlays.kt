@@ -416,7 +416,7 @@ fun GameAssistantSidebarOverlayWindow(
                             },
                             onToggleBrightnessLock = {
                                 val nextLock = !activeProfile.brightnessLock
-                                onUpdateProfile(activeProfile.copy(brightnessLock = nextLock, useGlobalDefaults = false))
+                                onUpdateProfile(activeProfile.copy(brightnessLock = nextLock))
                                 onBrightnessChanged(brightnessVal.roundToInt(), nextLock)
                             }
                         )
@@ -457,8 +457,7 @@ fun GameAssistantSidebarOverlayWindow(
                                         onToggleAllowFloatingWindows = { allow ->
                                             onUpdateProfile(
                                                 activeProfile.copy(
-                                                    allowFloatingWindows = allow,
-                                                    useGlobalDefaults = false
+                                                    allowFloatingWindows = allow
                                                 )
                                             )
                                         },
@@ -621,7 +620,7 @@ fun GameAssistantSidebarOverlayWindow(
                                             selected = activeProfile.gameMode == mode,
                                             onClick = {
                                                 pendingPerfAction = {
-                                                    onUpdateProfile(activeProfile.copy(gameMode = mode, useGlobalDefaults = false))
+                                                    onUpdateProfile(activeProfile.copy(gameMode = mode))
                                                 }
                                                 activePerfDropdown = null
                                             }
@@ -644,8 +643,7 @@ fun GameAssistantSidebarOverlayWindow(
                                                 pendingPerfAction = {
                                                     onUpdateProfile(
                                                         activeProfile.copy(
-                                                            refreshRateLockHz = hz,
-                                                            useGlobalDefaults = false
+                                                            refreshRateLockHz = hz
                                                         )
                                                     )
                                                 }
@@ -668,7 +666,7 @@ fun GameAssistantSidebarOverlayWindow(
                                             selected = activeProfile.fpsCap == fps,
                                             onClick = {
                                                 pendingPerfAction = {
-                                                    onUpdateProfile(activeProfile.copy(fpsCap = fps, useGlobalDefaults = false))
+                                                    onUpdateProfile(activeProfile.copy(fpsCap = fps))
                                                 }
                                                 activePerfDropdown = null
                                             }
@@ -692,8 +690,7 @@ fun GameAssistantSidebarOverlayWindow(
                                                 pendingPerfAction = {
                                                     onUpdateProfile(
                                                         activeProfile.copy(
-                                                            resolutionPreset = preset,
-                                                            useGlobalDefaults = false
+                                                            resolutionPreset = preset
                                                         )
                                                     )
                                                 }
@@ -716,8 +713,7 @@ fun GameAssistantSidebarOverlayWindow(
                                                 pendingPerfAction = {
                                                     onUpdateProfile(
                                                         activeProfile.copy(
-                                                            downscaleFactor = factor,
-                                                            useGlobalDefaults = false
+                                                            downscaleFactor = factor
                                                         )
                                                     )
                                                 }
@@ -1190,8 +1186,7 @@ private fun buildAssistantToolTiles(
                 onUpdateProfile(
                     activeProfile.copy(
                         dndEnabled = next,
-                        suppressHeadsUp = next,
-                        useGlobalDefaults = false
+                        suppressHeadsUp = next
                     )
                 )
             }
@@ -1239,8 +1234,7 @@ private fun buildAssistantToolTiles(
             onClick = {
                 onUpdateProfile(
                     activeProfile.copy(
-                        touchGuardEdges = !activeProfile.touchGuardEdges,
-                        useGlobalDefaults = false
+                        touchGuardEdges = !activeProfile.touchGuardEdges
                     )
                 )
             }
@@ -1279,8 +1273,7 @@ private fun buildAssistantToolTiles(
             onClick = {
                 onUpdateProfile(
                     activeProfile.copy(
-                        centerOverlayEnabled = !activeProfile.centerOverlayEnabled,
-                        useGlobalDefaults = false
+                        centerOverlayEnabled = !activeProfile.centerOverlayEnabled
                     )
                 )
             }
@@ -1296,8 +1289,7 @@ private fun buildAssistantToolTiles(
             onClick = {
                 onUpdateProfile(
                     activeProfile.copy(
-                        rotationLockLandscape = !activeProfile.rotationLockLandscape,
-                        useGlobalDefaults = false
+                        rotationLockLandscape = !activeProfile.rotationLockLandscape
                     )
                 )
             }
@@ -1792,7 +1784,7 @@ fun InGameAuxiliaryOverlaysLayer(
     onFocusRealApp: (String, String) -> Unit,
     onCloseWindow: (String) -> Unit
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box {
         openWindows.forEach { win ->
             CustomFloatingWindowChrome(
                 window = win,
@@ -1835,6 +1827,7 @@ fun InGameAuxiliaryOverlaysLayer(
 /**
  * Draggable Live HUD Overlay (Part 1.8 & Addendum 5B):
  * Flat neutral surface with tabular figures ("tnum").
+ * Shown strictly in-game via TYPE_APPLICATION_OVERLAY when enabled (off by default).
  */
 @Composable
 fun DraggableLiveHudOverlay(
@@ -1842,6 +1835,8 @@ fun DraggableLiveHudOverlay(
     compactLine: Boolean,
     opacity: Float,
     centerAligned: Boolean = false,
+    useWindowPosition: Boolean = false,
+    onDragHudBy: (Float, Float) -> Unit = { _, _ -> },
     onSwitchLayout: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -1850,15 +1845,24 @@ fun DraggableLiveHudOverlay(
     var offsetX by remember(centerAligned) { mutableFloatStateOf(if (centerAligned) 320f else 24f) }
     var offsetY by remember(centerAligned) { mutableFloatStateOf(if (centerAligned) 16f else 70f) }
 
+    val baseMod = if (useWindowPosition) {
+        Modifier
+    } else {
+        Modifier.offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+    }
+
     FlatSurfaceCard(
-        modifier = Modifier
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+        modifier = baseMod
             .alpha(opacity)
-            .pointerInput(Unit) {
+            .pointerInput(useWindowPosition) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    offsetX = (offsetX + dragAmount.x).coerceIn(0f, 1100f)
-                    offsetY = (offsetY + dragAmount.y).coerceIn(0f, 620f)
+                    if (useWindowPosition) {
+                        onDragHudBy(dragAmount.x, dragAmount.y)
+                    } else {
+                        offsetX = (offsetX + dragAmount.x).coerceIn(0f, 1100f)
+                        offsetY = (offsetY + dragAmount.y).coerceIn(0f, 620f)
+                    }
                 }
             }
             .testTag("live_hud_overlay"),
@@ -1902,11 +1906,19 @@ fun DraggableLiveHudOverlay(
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.textSecondary
                 )
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Hide stats overlay",
+                    tint = colors.textSecondary,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable(onClick = onClose)
+                )
             }
         } else {
             Column(
                 modifier = Modifier
-                    .width(230.dp)
+                    .width(236.dp)
                     .clickable(onClick = onSwitchLayout)
                     .padding(dimens.md),
                 verticalArrangement = Arrangement.spacedBy(dimens.xs)
@@ -1921,11 +1933,24 @@ fun DraggableLiveHudOverlay(
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textSecondary
                     )
-                    Text(
-                        text = "${metrics.fps ?: "—"} FPS",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.textPrimary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${metrics.fps ?: "—"} FPS",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.textPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Hide stats overlay",
+                            tint = colors.textSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable(onClick = onClose)
+                        )
+                    }
                 }
                 GlassDivider()
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

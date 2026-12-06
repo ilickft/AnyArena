@@ -115,6 +115,7 @@ fun ArenaSettingsScreen(
     onUpdateSettings: ((ArenaAppSettings) -> ArenaAppSettings) -> Unit,
     globalProfile: ProfileEntity,
     onSaveGlobalProfile: (ProfileEntity) -> Unit,
+    onResetAllGamesToGlobal: () -> Unit = {},
     shizukuState: ShizukuConnectionState,
     capabilities: Map<FeatureKey, FeatureCapability>,
     snapshot: SystemRestoreSnapshot,
@@ -462,6 +463,48 @@ fun ArenaSettingsScreen(
                                 onValueSelected = { hz -> onSaveGlobalProfile(globalProfile.copy(refreshRateLockHz = hz)) }
                             )
                         }
+                        GlassInsetDivider()
+
+                        GlassDropdownToggleItem(
+                            title = stringResource(R.string.profile_memory_toggle),
+                            checked = globalProfile.freeMemoryOnLaunch,
+                            onCheckedChange = { onSaveGlobalProfile(globalProfile.copy(freeMemoryOnLaunch = it)) }
+                        )
+                        GlassInsetDivider()
+
+                        GlassDropdownToggleItem(
+                            title = stringResource(R.string.profile_wifi_low_latency),
+                            checked = globalProfile.wifiLowLatencyLock,
+                            onCheckedChange = { onSaveGlobalProfile(globalProfile.copy(wifiLowLatencyLock = it)) }
+                        )
+                        GlassInsetDivider()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = dimens.lg, vertical = dimens.sm),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = dimens.sm)) {
+                                Text(
+                                    text = "Global Defaults Sync",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = "All apps use Global settings by default (Native resolution). Reset any app with custom overrides back to Global.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onResetAllGamesToGlobal,
+                                shape = ArenaTheme.shapes.buttonShape
+                            ) {
+                                Text("Use Global for All Apps")
+                            }
+                        }
                     }
                 }
 
@@ -491,6 +534,14 @@ fun ArenaSettingsScreen(
                         }
                         GlassInsetDivider()
 
+                        GlassDropdownToggleItem(
+                            title = "Enable In-Game Edge Sidebar",
+                            subtitle = "Show the edge handle while a library game is in the foreground",
+                            checked = globalProfile.sidebarEnabled,
+                            onCheckedChange = { onSaveGlobalProfile(globalProfile.copy(sidebarEnabled = it)) }
+                        )
+                        GlassInsetDivider()
+
                         GlassDropdownSelectRow(
                             title = "Sidebar Screen Edge",
                             selectedValue = settings.sidebarRightSide,
@@ -498,7 +549,10 @@ fun ArenaSettingsScreen(
                                 ArenaDropdownOption(true, "Right Edge"),
                                 ArenaDropdownOption(false, "Left Edge")
                             ),
-                            onValueSelected = { right -> onUpdateSettings { it.copy(sidebarRightSide = right) } }
+                            onValueSelected = { right ->
+                                onUpdateSettings { it.copy(sidebarRightSide = right) }
+                                onSaveGlobalProfile(globalProfile.copy(sidebarRightSide = right))
+                            }
                         )
                         GlassInsetDivider()
 
@@ -510,7 +564,10 @@ fun ArenaSettingsScreen(
                             )
                             Slider(
                                 value = settings.sidebarHandleYFraction,
-                                onValueChange = { v -> onUpdateSettings { it.copy(sidebarHandleYFraction = v) } },
+                                onValueChange = { v ->
+                                    onUpdateSettings { it.copy(sidebarHandleYFraction = v) }
+                                    onSaveGlobalProfile(globalProfile.copy(sidebarHandleYFraction = v))
+                                },
                                 valueRange = 0.08f..0.85f
                             )
                         }
@@ -593,6 +650,16 @@ fun ArenaSettingsScreen(
 
                 SettingsSubPage.HUD -> {
                     SettingsSubPageContainer {
+                        GlassDropdownToggleItem(
+                            title = "Show In-Game Stats Overlay (HUD) by Default",
+                            subtitle = "Off by default. Shown strictly in-game (never inside AnyArena); can also be toggled live from the In-Game Sidebar > Tools > System status.",
+                            checked = globalProfile.hudEnabled,
+                            onCheckedChange = { enabled ->
+                                onSaveGlobalProfile(globalProfile.copy(hudEnabled = enabled))
+                            }
+                        )
+                        GlassInsetDivider()
+
                         GlassDropdownSelectRow(
                             title = "In-Game Live HUD Layout",
                             selectedValue = settings.hudCompactLine,
@@ -600,8 +667,25 @@ fun ArenaSettingsScreen(
                                 ArenaDropdownOption(true, "Single Compact Line"),
                                 ArenaDropdownOption(false, "Detailed Telemetry Card")
                             ),
-                            onValueSelected = { compact -> onUpdateSettings { it.copy(hudCompactLine = compact) } }
+                            onValueSelected = { compact ->
+                                onUpdateSettings { it.copy(hudCompactLine = compact) }
+                                onSaveGlobalProfile(globalProfile.copy(hudCompactLine = compact))
+                            }
                         )
+                        GlassInsetDivider()
+
+                        Column(modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.xs)) {
+                            Text(
+                                text = "In-Game HUD Opacity (${(settings.hudOpacity * 100).toInt()}%)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                            Slider(
+                                value = settings.hudOpacity,
+                                onValueChange = { v -> onUpdateSettings { it.copy(hudOpacity = v) } },
+                                valueRange = 0.25f..1.0f
+                            )
+                        }
                         GlassInsetDivider()
 
                         GlassDropdownSelectRow(

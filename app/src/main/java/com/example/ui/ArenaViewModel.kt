@@ -83,13 +83,13 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
 
     val settings: StateFlow<ArenaAppSettings> = preferences.settingsFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         ArenaAppSettings()
     )
 
     val snapshot: StateFlow<SystemRestoreSnapshot> = preferences.snapshotFlow.stateIn(
         viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
+        SharingStarted.Eagerly,
         SystemRestoreSnapshot()
     )
 
@@ -158,30 +158,31 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
             LibrarySortOrder.AZ -> list.sortedBy { it.title.lowercase() }
             LibrarySortOrder.MANUAL -> list.sortedBy { it.manualOrder }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val allGames: StateFlow<List<GameEntity>> = dao.observeAllGames()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val allProfiles: StateFlow<Map<String, ProfileEntity>> = dao.observeAllProfiles()
         .combine(settings) { list, _ -> list.associateBy { it.packageName } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val recentSessions: StateFlow<List<SessionEntity>> = dao.observeRecentSessions()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _currentNoteText = MutableStateFlow("")
     val currentNoteText: StateFlow<String> = _currentNoteText.asStateFlow()
 
     init {
         sampler.startFpsCounter()
-        // Run library scan, global profile seed, and telemetry loop in parallel with intro animation
+        graph.overlayController.ensureObservingSession()
+        // Run library scan, global profile seed, stale display reset, and telemetry loop in parallel
         viewModelScope.launch {
             ensureGlobalProfileExists()
+            safetyNet.resetStaleDisplayOverridesOnStartup()
             scanInstalledPackages()
             bootstrap.checkAllPermissionsNow()
             bootstrap.probeDeviceCapabilities()
-            val note = dao.getGame("__GLOBAL__")
             dao.observeNote("__GLOBAL__").collect { entity ->
                 _currentNoteText.value = entity?.content ?: ""
             }
@@ -200,9 +201,25 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
     }
 
+    fun onMainActivityResumed() {
+        safetyNet.setAnyArenaInForeground(true)
+    }
+
+    fun onMainActivityPaused() {
+        safetyNet.setAnyArenaInForeground(false)
+    }
+
     private suspend fun ensureGlobalProfileExists() {
-        if (dao.getProfile("__GLOBAL__") == null) {
-            dao.upsertProfile(ProfileEntity(packageName = "__GLOBAL__", useGlobalDefaults = false))
+        val existing = dao.getProfile("__GLOBAL__")
+        if (existing == null) {
+            dao.upsertProfile(
+                ProfileEntity(
+                    packageName = "__GLOBAL__",
+                    useGlobalDefaults = false,
+                    resolutionPreset = "OFF",
+                    hudEnabled = false
+                )
+            )
         }
     }
 
@@ -412,10 +429,40 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
         _activeProfileSheetPkg.value = packageName
     }
 
+    fun resolveEffectiveProfile(
+        packageName: String,
+        profilesMap: Map<String, ProfileEntity> = allProfiles.value
+    ): ProfileEntity {
+        val global = profilesMap["__GLOBAL__"] ?: ProfileEntity(
+            packageName = "__GLOBAL__",
+            useGlobalDefaults = false,
+            resolutionPreset = "OFF",
+            hudEnabled = false
+        )
+        if (packageName == "__GLOBAL__") {
+            return global
+        }
+        val specific = profilesMap[packageName]
+        return if (specific == null || specific.useGlobalDefaults) {
+            global.copy(packageName = packageName, useGlobalDefaults = true)
+        } else {
+            specific
+        }
+    }
+
     fun getEffectiveProfileFor(packageName: String): ProfileEntity {
-        val map = allProfiles.value
-        val global = map["__GLOBAL__"] ?: ProfileEntity(packageName = "__GLOBAL__", useGlobalDefaults = false)
-        val specific = map[packageName]
+        return resolveEffectiveProfile(packageName, allProfiles.value)
+    }
+
+    private suspend fun getEffectiveProfileImmediate(packageName: String): ProfileEntity {
+        val global = dao.getProfile("__GLOBAL__") ?: ProfileEntity(
+            packageName = "__GLOBAL__",
+            useGlobalDefaults = false,
+            resolutionPreset = "OFF",
+            hudEnabled = false
+        )
+        if (packageName == "__GLOBAL__") return global
+        val specific = dao.getProfile(packageName)
         return if (specific == null || specific.useGlobalDefaults) {
             global.copy(packageName = packageName, useGlobalDefaults = true)
         } else {
@@ -425,28 +472,67 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveProfile(profile: ProfileEntity) {
         viewModelScope.launch {
-            dao.upsertProfile(profile)
-            showBanner("Profile saved for ${if (profile.packageName == "__GLOBAL__") "Global Defaults" else profile.packageName}")
+            if (profile.packageName == "__GLOBAL__") {
+                dao.upsertProfile(profile.copy(packageName = "__GLOBAL__", useGlobalDefaults = false))
+            } else if (profile.useGlobalDefaults) {
+                // When an app is in Global mode (default for all apps), saving edits updates the Global profile
+                // so all apps using Global defaults stay in sync!
+                dao.upsertProfile(profile.copy(packageName = "__GLOBAL__", useGlobalDefaults = false))
+                dao.upsertProfile(profile.copy(useGlobalDefaults = true))
+            } else {
+                dao.upsertProfile(profile)
+            }
+
+            // If a game session is currently active, immediately re-apply the updated effective profile
+            val activePkg = safetyNet.activeSessionPackage.value
+            if (activePkg != null) {
+                val eff = getEffectiveProfileImmediate(activePkg)
+                val gameTitle = dao.getGame(activePkg)?.title ?: activePkg
+                graph.overlayController.setHudVisible(eff.hudEnabled)
+                safetyNet.startSessionAndApplyProfile(activePkg, gameTitle, eff)
+            } else if (profile.resolutionPreset == "OFF") {
+                safetyNet.resetStaleDisplayOverridesOnStartup()
+            }
+
+            val label = if (profile.packageName == "__GLOBAL__" || profile.useGlobalDefaults) {
+                "Global Defaults (applied to all apps using Global)"
+            } else {
+                profile.packageName
+            }
+            showBanner("Profile saved for $label")
+        }
+    }
+
+    fun resetAllGamesToGlobalDefaults() {
+        viewModelScope.launch {
+            dao.resetAllGameProfilesToGlobal()
+            val activePkg = safetyNet.activeSessionPackage.value
+            if (activePkg != null) {
+                val eff = getEffectiveProfileImmediate(activePkg)
+                val gameTitle = dao.getGame(activePkg)?.title ?: activePkg
+                graph.overlayController.setHudVisible(eff.hudEnabled)
+                safetyNet.startSessionAndApplyProfile(activePkg, gameTitle, eff)
+            }
+            showBanner("All apps are now using Global Defaults")
         }
     }
 
     /**
      * Play button on focused game (Part 1.4 & 1.5):
-     * Applies the game's profile, shows the 400ms "Game mode on" confirmation, and launches or brings game to front.
+     * Applies the game's profile (Global by default, with Native resolution & HUD off by default),
+     * shows the 400ms "Game mode on" confirmation, and launches or brings game to front.
      */
     fun launchGameWithProfile(game: GameEntity) {
         viewModelScope.launch {
-            val effectiveProfile = getEffectiveProfileFor(game.packageName)
+            val effectiveProfile = getEffectiveProfileImmediate(game.packageName)
             graph.overlayController.ensureObservingSession()
             graph.overlayController.setHudVisible(effectiveProfile.hudEnabled)
+            _hudOverlayVisible.value = effectiveProfile.hudEnabled
             safetyNet.startSessionAndApplyProfile(game.packageName, game.title, effectiveProfile)
-            if (effectiveProfile.hudEnabled) {
-                _hudOverlayVisible.value = true
-            }
             dao.upsertGame(game.copy(lastPlayedMs = System.currentTimeMillis()))
             showBanner("Game mode on • ${effectiveProfile.summaryTags().take(2).joinToString(" • ")}")
 
-            delay(320L)
+            delay(250L)
             runCatching {
                 val pm = getApplication<Application>().packageManager
                 val launchIntent = pm.getLaunchIntentForPackage(game.packageName)?.apply {
@@ -472,6 +558,7 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setHudVisible(visible: Boolean) {
         _hudOverlayVisible.value = visible
+        graph.overlayController.setHudVisible(visible)
     }
 
     fun setNotesVisible(visible: Boolean) {
@@ -627,17 +714,18 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
                     val entity = ProfileEntity(
                         packageName = obj.getString("packageName"),
                         useGlobalDefaults = obj.optBoolean("useGlobalDefaults", true),
-                        resolutionPreset = obj.optString("resolutionPreset", "1440x3200@280"),
+                        resolutionPreset = obj.optString("resolutionPreset", "OFF"),
                         gameMode = obj.optInt("gameMode", 2),
                         downscaleFactor = obj.optDouble("downscaleFactor", 1.0).toFloat(),
                         fpsCap = obj.optInt("fpsCap", 0),
                         refreshRateLockHz = obj.optInt("refreshRateLockHz", 0),
-                        dndEnabled = obj.optBoolean("dndEnabled", true),
-                        suppressHeadsUp = obj.optBoolean("suppressHeadsUp", true),
+                        dndEnabled = obj.optBoolean("dndEnabled", false),
+                        suppressHeadsUp = obj.optBoolean("suppressHeadsUp", false),
                         rotationLockLandscape = obj.optBoolean("rotationLockLandscape", true),
                         brightnessLock = obj.optBoolean("brightnessLock", false),
                         freeMemoryOnLaunch = obj.optBoolean("freeMemoryOnLaunch", true),
                         wifiLowLatencyLock = obj.optBoolean("wifiLowLatencyLock", true),
+                        hudEnabled = obj.optBoolean("hudEnabled", false),
                         allowFloatingWindows = obj.optBoolean("allowFloatingWindows", true),
                         centerOverlayEnabled = obj.optBoolean("centerOverlayEnabled", false)
                     )

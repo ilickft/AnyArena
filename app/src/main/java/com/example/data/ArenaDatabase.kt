@@ -32,13 +32,13 @@ data class GameEntity(
 data class ProfileEntity(
     @PrimaryKey val packageName: String, // "__GLOBAL__" for global defaults
     val useGlobalDefaults: Boolean = true,
-    val resolutionPreset: String = "1440x3200@280", // "OFF", "1440x3200@280", "1080x2400@320", "900x2000@260", "720x1600@240"
+    val resolutionPreset: String = "OFF", // "OFF" (Native default), "1440x3200@280", "1080x2400@320", "900x2000@260", "720x1600@240"
     val gameMode: Int = 2, // 1=Standard, 2=Performance, 3=Battery
     val downscaleFactor: Float = 1.0f, // 1.0, 0.85, 0.75, 0.6
     val fpsCap: Int = 0, // 0=Uncapped, 60, 90, 120
     val refreshRateLockHz: Int = 0, // 0=Auto, 60, 90, 120
-    val dndEnabled: Boolean = true,
-    val suppressHeadsUp: Boolean = true,
+    val dndEnabled: Boolean = false,
+    val suppressHeadsUp: Boolean = false,
     val rotationLockLandscape: Boolean = true,
     val brightnessLock: Boolean = false,
     val touchGuardEdges: Boolean = false,
@@ -47,7 +47,7 @@ data class ProfileEntity(
     val sidebarEnabled: Boolean = true,
     val sidebarRightSide: Boolean = true,
     val sidebarHandleYFraction: Float = 0.35f,
-    val hudEnabled: Boolean = true,
+    val hudEnabled: Boolean = false, // Stats overlay OFF by default
     val hudCompactLine: Boolean = true,
     val allowFloatingWindows: Boolean = true,
     val centerOverlayEnabled: Boolean = false
@@ -121,6 +121,9 @@ interface ArenaDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProfile(profile: ProfileEntity)
 
+    @Query("UPDATE profiles SET useGlobalDefaults = 1 WHERE packageName != '__GLOBAL__'")
+    suspend fun resetAllGameProfilesToGlobal()
+
     @Query("SELECT * FROM sessions ORDER BY startTimeMs DESC LIMIT 50")
     fun observeRecentSessions(): Flow<List<SessionEntity>>
 
@@ -136,7 +139,7 @@ interface ArenaDao {
 
 @Database(
     entities = [GameEntity::class, ProfileEntity::class, SessionEntity::class, GameNoteEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class ArenaDatabase : RoomDatabase() {
