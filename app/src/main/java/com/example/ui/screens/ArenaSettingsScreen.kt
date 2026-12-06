@@ -612,7 +612,7 @@ fun ArenaSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Taskbar-style Freeform Windowing (Mode 5) with AnyArena custom chrome.",
+                                text = settings.floatingWindowMode.subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
                                 modifier = Modifier.weight(1f).padding(end = dimens.sm)
@@ -625,6 +625,66 @@ fun ArenaSettingsScreen(
                                 Text(stringResource(R.string.windows_enable_freeform))
                             }
                         }
+                        GlassInsetDivider()
+
+                        GlassDropdownSelectRow(
+                            title = "Floating Window Mode",
+                            subtitle = "Choose between farmerbb/Taskbar native freeform windows or an in-overlay Android VirtualDisplay container.",
+                            selectedValue = settings.floatingWindowMode,
+                            options = listOf(
+                                ArenaDropdownOption(
+                                    com.example.data.FloatingWindowMode.TASKBAR_FREEFORM,
+                                    com.example.data.FloatingWindowMode.TASKBAR_FREEFORM.title,
+                                    "Native Android Freeform (windowingMode=5) + saved bounds"
+                                ),
+                                ArenaDropdownOption(
+                                    com.example.data.FloatingWindowMode.VIRTUAL_DISPLAY,
+                                    com.example.data.FloatingWindowMode.VIRTUAL_DISPLAY.title,
+                                    "In-overlay DisplayManager VirtualDisplay surface container"
+                                )
+                            ),
+                            onValueSelected = { mode ->
+                                onUpdateSettings { it.copy(floatingWindowMode = mode) }
+                            }
+                        )
+                        GlassInsetDivider()
+
+                        GlassDropdownSelectRow(
+                            title = "Default Window Size Preset (Taskbar Sizes)",
+                            subtitle = "Initial window geometry calculated from real display bounds minus status bar.",
+                            selectedValue = settings.defaultWindowPresetName,
+                            options = listOf(
+                                ArenaDropdownOption("STANDARD", "Standard (Centered 1/4 inset)"),
+                                ArenaDropdownOption("LARGE", "Large (Centered 1/8 inset)"),
+                                ArenaDropdownOption("MAXIMIZED", "Maximized"),
+                                ArenaDropdownOption("LEFT_HALF", "Left half"),
+                                ArenaDropdownOption("RIGHT_HALF", "Right half"),
+                                ArenaDropdownOption("PHONE_SIZE", "Phone size (Auto orientation)")
+                            ),
+                            onValueSelected = { presetName ->
+                                onUpdateSettings { it.copy(defaultWindowPresetName = presetName) }
+                            }
+                        )
+                        GlassInsetDivider()
+
+                        GlassDropdownToggleItem(
+                            title = "Show Compact Control Pill Above Taskbar Windows",
+                            subtitle = "Docks a slim 34dp header bar above freeform windows for size presets, drag-move, minimize bubble, and close without covering the app.",
+                            checked = settings.showTaskbarControlPill,
+                            onCheckedChange = { show ->
+                                onUpdateSettings { it.copy(showTaskbarControlPill = show) }
+                            }
+                        )
+                        GlassInsetDivider()
+
+                        GlassDropdownToggleItem(
+                            title = "Taskbar Freeform Workspace Hack (Transparent Trampoline)",
+                            subtitle = "Uses Taskbar's invisible freeform trampoline activity so apps reliably spawn in floating freeform over games.",
+                            checked = settings.taskbarFreeformHackEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings { it.copy(taskbarFreeformHackEnabled = enabled) }
+                            }
+                        )
                         GlassInsetDivider()
 
                         GlassDropdownSelectRow(
@@ -934,7 +994,7 @@ fun ArenaSettingsScreen(
                             ) {
                                 AnyArenaLogoMark(modifier = Modifier.size(52.dp))
                                 Column {
-                                    Text("AnyArena 1.0.1", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.0.2", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

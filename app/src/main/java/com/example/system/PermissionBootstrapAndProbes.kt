@@ -76,6 +76,12 @@ class PermissionBootstrapAndProbes(
     private val _capabilities = MutableStateFlow<Map<FeatureKey, FeatureCapability>>(emptyMap())
     val capabilities: StateFlow<Map<FeatureKey, FeatureCapability>> = _capabilities.asStateFlow()
 
+    private val _isVerifyingInBackground = MutableStateFlow(true)
+    val isVerifyingInBackground: StateFlow<Boolean> = _isVerifyingInBackground.asStateFlow()
+
+    private val _bootVerificationStatusText = MutableStateFlow("Verifying permissions in background...")
+    val bootVerificationStatusText: StateFlow<String> = _bootVerificationStatusText.asStateFlow()
+
     private val failedAutoGrantIds = mutableSetOf<PermissionItemId>()
 
     fun checkAllPermissionsNow(): List<PermissionItemStatus> {
@@ -179,9 +185,56 @@ class PermissionBootstrapAndProbes(
         return list
     }
 
+    /**
+     * Returns all permissions that are currently NOT granted.
+     */
+    fun getMissingPermissions(): List<PermissionItemStatus> {
+        return checkAllPermissionsNow().filter { !it.isGranted }
+    }
+
+    /**
+     * Runs in the background on every launch while the boot animation is playing:
+     * 1. Refreshes Shizuku binder state.
+     * 2. Verifies all 8 permission states.
+     * 3. If Shizuku is bound and any system permission is missing, auto-grants in the background.
+     * 4. Probes device capabilities and returns the list of any permissions still not granted.
+     */
+    suspend fun verifyAllPermissionsDuringBoot(): List<PermissionItemStatus> {
+        _isVerifyingInBackground.value = true
+        _bootVerificationStatusText.value = "Verifying permissions..."
+        backend.refreshState()
+        val initialList = checkAllPermissionsNow()
+        val missingGrantable = initialList.any { it.id != PermissionItemId.SHIZUKU && !it.isGranted }
+
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND && missingGrantable) {
+            _bootVerificationStatusText.value = "Auto-granting permissions via Shizuku..."
+            runAutoGrantWithShizuku()
+        } else {
+            _bootstrapSteps.value = initialList.map { item ->
+                BootstrapProgressStep(
+                    id = item.id,
+                    label = item.id.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() },
+                    passed = item.isGranted,
+                    checked = true
+                )
+            }
+            probeDeviceCapabilities()
+        }
+
+        val finalPermissions = checkAllPermissionsNow()
+        val missing = finalPermissions.filter { !it.isGranted }
+        _bootVerificationStatusText.value = if (missing.isEmpty()) {
+            "All permissions verified"
+        } else {
+            "${missing.size} permission(s) require attention"
+        }
+        _isVerifyingInBackground.value = false
+        return missing
+    }
+
     fun isFastPathAllGranted(): Boolean {
         val current = checkAllPermissionsNow()
-        return current.filter { it.id != PermissionItemId.SHIZUKU }.all { it.isGranted }
+        return current.all { it.isGranted }
     }
 
     fun areRequiredPermissionsGranted(): Boolean {

@@ -93,30 +93,40 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Full-resolution PackageManager Adaptive Icon Loader & Memory Cache (Addendum 4.1):
- * Renders the app's real adaptive icon at high resolution (256x256 px) cleanly onto an ImageBitmap.
- * Used on every game card, in the Add apps list, the floating-windows tray, and the profile sheet header.
+ * Full-resolution PackageManager Adaptive Icon Loader & Bounded LruCache (Addendum 4.1):
+ * Renders the app's real adaptive icon cleanly at the requested display resolution onto an ImageBitmap,
+ * using a bounded LRU cache so icon bitmaps never accumulate unboundedly in memory.
  */
 object AppIconCache {
-    private val bitmapCache = ConcurrentHashMap<String, ImageBitmap>()
+    private val bitmapCache = android.util.LruCache<String, ImageBitmap>(48)
 
-    suspend fun loadFullResIcon(context: Context, packageName: String, targetPx: Int = 256): ImageBitmap? {
-        bitmapCache[packageName]?.let { return it }
+    suspend fun loadFullResIcon(context: Context, packageName: String, targetPx: Int = 144): ImageBitmap? {
+        val clampedPx = targetPx.coerceIn(64, 160)
+        val cacheKey = "$packageName@$clampedPx"
+        synchronized(bitmapCache) {
+            bitmapCache.get(cacheKey)?.let { return it }
+        }
         return withContext(Dispatchers.IO) {
             runCatching {
                 val pm = context.packageManager
                 val appInfo = pm.getApplicationInfo(packageName, 0)
                 val drawable = appInfo.loadUnbadgedIcon(pm) ?: pm.getApplicationIcon(packageName)
-                val w = drawable.intrinsicWidth.coerceAtLeast(targetPx)
-                val h = drawable.intrinsicHeight.coerceAtLeast(targetPx)
-                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val bmp = Bitmap.createBitmap(clampedPx, clampedPx, Bitmap.Config.ARGB_8888)
                 val canvas = AndroidCanvas(bmp)
-                drawable.setBounds(0, 0, canvas.width, canvas.height)
+                drawable.setBounds(0, 0, clampedPx, clampedPx)
                 drawable.draw(canvas)
                 val img = bmp.asImageBitmap()
-                bitmapCache[packageName] = img
+                synchronized(bitmapCache) {
+                    bitmapCache.put(cacheKey, img)
+                }
                 img
             }.getOrNull()
+        }
+    }
+
+    fun trimCache() {
+        synchronized(bitmapCache) {
+            bitmapCache.evictAll()
         }
     }
 }
@@ -129,9 +139,13 @@ fun AppIconAvatar(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val colors = ArenaTheme.colors
-    val iconBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = packageName) {
-        value = AppIconCache.loadFullResIcon(context, packageName)
+    val targetPx = remember(size, density) {
+        with(density) { size.roundToPx().coerceIn(64, 160) }
+    }
+    val iconBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = packageName, key2 = targetPx) {
+        value = AppIconCache.loadFullResIcon(context, packageName, targetPx)
     }
 
     val bmp = iconBitmap

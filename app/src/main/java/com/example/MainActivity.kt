@@ -45,9 +45,19 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null && intent?.getStringExtra("open_profile_pkg").isNullOrBlank()) {
+            viewModel.onAppLaunched()
+        }
         handleIncomingProfileIntent(intent)
         setContent {
             AnyArenaAppRoot(viewModel = viewModel)
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            com.example.ui.components.AppIconCache.trimCache()
         }
     }
 
@@ -87,6 +97,7 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
     val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
     val permissions by viewModel.permissions.collectAsStateWithLifecycle()
     val bootstrapSteps by viewModel.bootstrapSteps.collectAsStateWithLifecycle()
+    val bootVerificationStatusText by viewModel.bootVerificationStatusText.collectAsStateWithLifecycle()
     val capabilities by viewModel.capabilities.collectAsStateWithLifecycle()
     val metrics by viewModel.metrics.collectAsStateWithLifecycle()
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
@@ -130,6 +141,7 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                     ColdStartIntroScreen(
                         launchAnimationEnabled = settings.launchAnimationEnabled,
                         reduceMotion = ArenaTheme.motion.reduceMotion,
+                        verificationStatusText = bootVerificationStatusText,
                         onFinished = { viewModel.onIntroAnimationComplete() }
                     )
                 }

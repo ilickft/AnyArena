@@ -81,6 +81,7 @@ import kotlinx.coroutines.launch
 fun ColdStartIntroScreen(
     launchAnimationEnabled: Boolean,
     reduceMotion: Boolean,
+    verificationStatusText: String = "",
     onFinished: () -> Unit
 ) {
     val colors = ArenaTheme.colors
@@ -161,14 +162,26 @@ fun ColdStartIntroScreen(
             )
         }
 
-        Text(
-            text = stringResource(R.string.intro_skip_hint),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.textSecondary.copy(alpha = 0.65f),
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = dimens.lg)
-        )
+                .padding(bottom = dimens.lg),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (verificationStatusText.isNotBlank()) {
+                Text(
+                    text = verificationStatusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.accent.copy(alpha = 0.85f)
+                )
+            }
+            Text(
+                text = stringResource(R.string.intro_skip_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary.copy(alpha = 0.65f)
+            )
+        }
     }
 }
 
@@ -268,6 +281,7 @@ fun PermissionBootstrapLoadingScreen(
 
 /**
  * Permissions & Shizuku Start Help Page (Part 1.2 & Addendum 5B):
+ * Displays ONLY the permissions that were verified as NOT granted during the boot animation.
  * Pure black background with grouped neutral surface cards (#212121 in dark, #FFFFFF in light).
  */
 @Composable
@@ -294,7 +308,21 @@ fun PermissionsPageScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val allRequiredGranted = permissions.filter { it.isRequired }.all { it.isGranted }
+    // Filter to show ONLY permissions that are NOT granted
+    val missingPermissions = remember(permissions) {
+        permissions.filter { !it.isGranted }
+    }
+    val allRequiredGranted = remember(permissions) {
+        permissions.filter { it.isRequired }.all { it.isGranted }
+    }
+
+    // If the user grants the remaining permission(s) and returns, auto-advance to Home
+    LaunchedEffect(permissions.isNotEmpty(), missingPermissions.size) {
+        if (permissions.isNotEmpty() && missingPermissions.isEmpty()) {
+            delay(350L)
+            onContinueToHome()
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -430,7 +458,7 @@ fun PermissionsPageScreen(
                             .testTag("permissions_continue_button")
                     ) {
                         Text(
-                            text = if (allRequiredGranted) {
+                            text = if (missingPermissions.isEmpty() || allRequiredGranted) {
                                 stringResource(R.string.perm_continue)
                             } else {
                                 stringResource(R.string.perm_read_only_mode)
@@ -443,7 +471,7 @@ fun PermissionsPageScreen(
             }
         }
 
-        // Right Column: Live Permission Rows on Flat Neutral Surface
+        // Right Column: Live Ungranted Permission Rows on Flat Neutral Surface
         FlatSurfaceCard(
             modifier = Modifier
                 .weight(0.58f)
@@ -463,7 +491,11 @@ fun PermissionsPageScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "PERMISSION CHECKLIST",
+                        text = if (missingPermissions.isEmpty()) {
+                            "ALL PERMISSIONS GRANTED"
+                        } else {
+                            "PERMISSIONS NOT GRANTED (${missingPermissions.size})"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.textSecondary
                     )
@@ -478,23 +510,47 @@ fun PermissionsPageScreen(
 
                 GlassDivider()
 
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(dimens.xs)
-                ) {
-                    items(permissions, key = { it.id.name }) { item ->
-                        PermissionItemRow(
-                            item = item,
-                            onGrantClick = {
-                                handlePermissionDeepLink(
-                                    context = context,
-                                    id = item.id,
-                                    onRequestRuntimeNotification = onRequestRuntimeNotification,
-                                    onRequestShizuku = onAutoGrantWithShizuku
-                                )
-                            }
-                        )
-                        GlassInsetDivider()
+                if (missingPermissions.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(dimens.sm)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "All granted",
+                                tint = colors.accent,
+                                modifier = Modifier.size(dimens.iconLg)
+                            )
+                            Text(
+                                text = "All permissions verified and granted.",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.textPrimary
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(dimens.xs)
+                    ) {
+                        items(missingPermissions, key = { it.id.name }) { item ->
+                            PermissionItemRow(
+                                item = item,
+                                onGrantClick = {
+                                    handlePermissionDeepLink(
+                                        context = context,
+                                        id = item.id,
+                                        onRequestRuntimeNotification = onRequestRuntimeNotification,
+                                        onRequestShizuku = onAutoGrantWithShizuku
+                                    )
+                                }
+                            )
+                            GlassInsetDivider()
+                        }
                     }
                 }
             }

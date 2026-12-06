@@ -32,11 +32,13 @@ import com.example.MainActivity
 import com.example.data.ArenaAppSettings
 import com.example.data.ArenaDatabase
 import com.example.data.ArenaPreferences
+import com.example.data.FloatingWindowMode
 import com.example.data.GameEntity
 import com.example.data.GameNoteEntity
 import com.example.data.ProfileEntity
 import com.example.system.CaptureController
 import com.example.system.FloatingWindowController
+import com.example.system.FloatingWindowSession
 import com.example.system.HardwareMetricsSampler
 import com.example.system.PermissionBootstrapAndProbes
 import com.example.system.SafetyNetAndSessionEngine
@@ -89,9 +91,19 @@ private class OverlayComposeLifecycleOwner : LifecycleOwner, ViewModelStoreOwner
     }
 }
 
+private class FloatingWindowOverlayHolder(
+    val sessionId: String,
+    val packageName: String,
+    val view: ComposeView,
+    val lp: WindowManager.LayoutParams,
+    val lifecycleOwner: OverlayComposeLifecycleOwner,
+    val sessionFlow: MutableStateFlow<FloatingWindowSession>
+)
+
 /**
  * Owns the real TYPE_APPLICATION_OVERLAY windows for AnyArena's In-Game Sidebar,
- * Live HUD, Floating Window Chrome, Notes, and Stopwatch (Addendum 6 & 7).
+ * Live HUD, Floating Window Overlays (Taskbar Control Pill / Minimized Bubble / Virtual Display Container),
+ * Notes, and Stopwatch (Addendum 6 & 7).
  *
  * Key guarantees:
  * 1. NEVER composed inside MainActivity or any AnyArena screen.
@@ -99,12 +111,9 @@ private class OverlayComposeLifecycleOwner : LifecycleOwner, ViewModelStoreOwner
  *    from that game is on top (`safetyNet.isInGameOverlayVisible`).
  * 3. Closed handle is a tiny `FLAG_NOT_FOCUSABLE` edge window (`18.dp x handleHeightDp`) that intercepts
  *    touches ONLY on its own area and never intercepts game input elsewhere.
- *    - Inward swipe opens the fixed-size Game Assistant panel. Plain tap does nothing.
- *    - Long-press (~400ms) enters move mode with haptic tick, lifts (1.1x scale), follows X & Y freely,
- *      and snaps X to the nearest screen edge (left or right only) with a spring on release, saving side
- *      and Y as a fraction of the real window height.
- * 4. Open panel switches the overlay window to full-screen focusable (`FLAG_BLUR_BEHIND` when supported)
- *    so outside taps and Back key are consumed and close the panel without reaching the game.
+ * 4. Each open `FloatingWindowSession` gets its own dedicated `TYPE_APPLICATION_OVERLAY` window positioned
+ *    directly via `WindowManager.LayoutParams.x` and `y` in real screen pixels so it never clips or draws
+ *    an opaque card over the native Freeform window.
  */
 class InGameOverlayWindowController(
     private val context: Context,
@@ -137,6 +146,8 @@ class InGameOverlayWindowController(
     private var auxOverlayLp: WindowManager.LayoutParams? = null
     private var auxLifecycleOwner: OverlayComposeLifecycleOwner? = null
 
+    private val floatingWindowOverlays = mutableMapOf<String, FloatingWindowOverlayHolder>()
+
     private val _isPanelOpen = MutableStateFlow(false)
     val isPanelOpen: StateFlow<Boolean> = _isPanelOpen.asStateFlow()
 
@@ -168,14 +179,16 @@ class InGameOverlayWindowController(
     private val _sevenDayPlaytimeMinutes = MutableStateFlow(0)
     private var lastObservedSessionPkg: String? = null
 
+    fun currentHudSampleIntervalSec(): Int = _currentSettings.value.hudSampleIntervalSec
+
     fun ensureObservingSession() {
         if (sessionObserverJob?.isActive == true) return
-        scanHelperAppsInBackground()
         sessionObserverJob = mainScope.launch {
             launch {
                 preferences.settingsFlow.collect { cfg ->
                     _currentSettings.value = cfg
                     updateHandleWindowPositionFromSettings(cfg)
+                    syncFloatingWindowOverlays()
                 }
             }
             launch {
@@ -255,12 +268,16 @@ class InGameOverlayWindowController(
             launch {
                 combine(
                     _notesVisible,
-                    _stopwatchVisible,
-                    windows.openWindows
-                ) { notes, sw, wins ->
-                    notes || sw || wins.isNotEmpty()
+                    _stopwatchVisible
+                ) { notes, sw ->
+                    notes || sw
                 }.collect {
                     syncAuxOverlayVisibility()
+                }
+            }
+            launch {
+                windows.openWindows.collect {
+                    syncFloatingWindowOverlays()
                 }
             }
         }
@@ -373,6 +390,7 @@ class InGameOverlayWindowController(
         }
         syncHudWindowVisibility()
         syncAuxOverlayVisibility()
+        syncFloatingWindowOverlays()
     }
 
     private fun setOverlaysTemporarilyHidden() {
@@ -381,6 +399,7 @@ class InGameOverlayWindowController(
         handleWindowView?.visibility = View.GONE
         removeHudWindow()
         removeAuxOverlay()
+        removeAllFloatingWindowOverlays()
     }
 
     fun hideAndDestroyOverlays() {
@@ -390,6 +409,7 @@ class InGameOverlayWindowController(
             removeHandleWindow()
             removeHudWindow()
             removeAuxOverlay()
+            removeAllFloatingWindowOverlays()
         }
     }
 
@@ -405,7 +425,7 @@ class InGameOverlayWindowController(
     }
 
     private fun syncAuxOverlayVisibility() {
-        val hasAuxContent = _notesVisible.value || _stopwatchVisible.value || windows.openWindows.value.isNotEmpty()
+        val hasAuxContent = _notesVisible.value || _stopwatchVisible.value
         val visibleInGame = safetyNet.isInGameOverlayVisible.value &&
             safetyNet.activeSessionPackage.value != null &&
             Settings.canDrawOverlays(context)
@@ -413,6 +433,274 @@ class InGameOverlayWindowController(
             ensureAuxOverlayAttached()
         } else {
             removeAuxOverlay()
+        }
+    }
+
+    /**
+     * Synchronizes dedicated per-window `TYPE_APPLICATION_OVERLAY` views for each active
+     * `FloatingWindowSession`.
+     * - When `windowMode == TASKBAR_FREEFORM` and `!showTaskbarControlPill && !isMinimized`,
+     *   NO overlay window is attached at all so native Taskbar freeform runs 100% pure.
+     * - When `windowMode == TASKBAR_FREEFORM` and `showTaskbarControlPill`, a slim `34.dp`
+     *   pill is positioned directly ABOVE `win.boundsTop` (`lp.x = win.boundsLeft`, `lp.y = win.boundsTop - 38.dp`).
+     * - When `windowMode == VIRTUAL_DISPLAY`, a movable/resizable container (`lp.width = win.boundsWidth`,
+     *   `lp.height = win.boundsHeight`) hosts the live `TextureView` bound to `VirtualDisplay`.
+     */
+    private fun syncFloatingWindowOverlays() {
+        val visibleInGame = safetyNet.isInGameOverlayVisible.value &&
+            safetyNet.activeSessionPackage.value != null &&
+            Settings.canDrawOverlays(context)
+        if (!visibleInGame) {
+            removeAllFloatingWindowOverlays()
+            return
+        }
+
+        val cfg = _currentSettings.value
+        val activeWins = windows.openWindows.value
+        val desiredIds = activeWins.filter { win ->
+            win.isMinimized ||
+                win.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY ||
+                (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && cfg.showTaskbarControlPill)
+        }.map { it.id }.toSet()
+
+        // Remove any overlay holders no longer needed
+        val toRemove = floatingWindowOverlays.keys.filter { it !in desiredIds }
+        for (id in toRemove) {
+            removeFloatingWindowOverlay(id)
+        }
+
+        val density = context.resources.displayMetrics.density
+        val metrics = windowManager.currentWindowMetrics
+        val screenW = metrics.bounds.width().coerceAtLeast(640)
+        val screenH = metrics.bounds.height().coerceAtLeast(360)
+        val topInsetPx = metrics.windowInsets
+            .getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            .top
+            .coerceAtLeast((8f * density).roundToInt())
+
+        for (win in activeWins) {
+            if (win.id !in desiredIds) continue
+            val existing = floatingWindowOverlays[win.id]
+            val targetX: Int
+            val targetY: Int
+            val targetW: Int
+            val targetH: Int
+
+            if (win.isMinimized) {
+                val bubblePx = (56f * density).roundToInt()
+                targetX = win.boundsLeft.coerceIn(0, (screenW - bubblePx).coerceAtLeast(0))
+                targetY = win.boundsTop.coerceIn(topInsetPx, (screenH - bubblePx).coerceAtLeast(topInsetPx))
+                targetW = WindowManager.LayoutParams.WRAP_CONTENT
+                targetH = WindowManager.LayoutParams.WRAP_CONTENT
+            } else if (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM) {
+                val pillOffsetPx = (38f * density).roundToInt()
+                val pillWidthPx = win.boundsWidth.coerceIn((220f * density).roundToInt(), (440f * density).roundToInt())
+                targetX = win.boundsLeft.coerceIn(0, (screenW - pillWidthPx).coerceAtLeast(0))
+                targetY = (win.boundsTop - pillOffsetPx).coerceIn(topInsetPx, (screenH - pillOffsetPx).coerceAtLeast(topInsetPx))
+                targetW = WindowManager.LayoutParams.WRAP_CONTENT
+                targetH = WindowManager.LayoutParams.WRAP_CONTENT
+            } else {
+                // VIRTUAL_DISPLAY mode: container matches window bounds directly
+                targetW = win.boundsWidth.coerceIn((220f * density).roundToInt(), screenW)
+                targetH = win.boundsHeight.coerceIn((160f * density).roundToInt(), screenH)
+                targetX = win.boundsLeft.coerceIn(0, (screenW - targetW).coerceAtLeast(0))
+                targetY = win.boundsTop.coerceIn(topInsetPx, (screenH - targetH).coerceAtLeast(topInsetPx))
+            }
+
+            if (existing != null) {
+                existing.sessionFlow.value = win
+                val lp = existing.lp
+                if (lp.x != targetX || lp.y != targetY || lp.width != targetW || lp.height != targetH) {
+                    lp.x = targetX
+                    lp.y = targetY
+                    lp.width = targetW
+                    lp.height = targetH
+                    runCatching { windowManager.updateViewLayout(existing.view, lp) }
+                }
+            } else {
+                attachFloatingWindowOverlay(
+                    win = win,
+                    initialX = targetX,
+                    initialY = targetY,
+                    initialW = targetW,
+                    initialH = targetH
+                )
+            }
+        }
+    }
+
+    private fun attachFloatingWindowOverlay(
+        win: FloatingWindowSession,
+        initialX: Int,
+        initialY: Int,
+        initialW: Int,
+        initialH: Int
+    ) {
+        if (!Settings.canDrawOverlays(context)) return
+        val lifecycleOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
+        val sessionFlow = MutableStateFlow(win)
+
+        val composeView = ComposeView(context).apply {
+            setViewTreeLifecycleOwner(lifecycleOwner)
+            setViewTreeViewModelStoreOwner(lifecycleOwner)
+            setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+            setContent {
+                val cfg by _currentSettings.collectAsState()
+                val session by sessionFlow.collectAsState()
+
+                ArenaThemeProvider(
+                    themeMode = cfg.themeMode,
+                    accentSource = cfg.accentSource,
+                    customSeedIndex = cfg.customSeedIndex,
+                    ambientAccent = ArenaPaletteSeeds.CyanSeed,
+                    blurLevel = cfg.blurLevel,
+                    tintStrength = cfg.tintStrength,
+                    cornerStep = cfg.cornerStep,
+                    motionSpeed = cfg.motionSpeed
+                ) {
+                    FloatingWindowOverlayHost(
+                        window = session,
+                        onDragWindowBy = { dxPx, dyPx ->
+                            val curr = sessionFlow.value
+                            val bounds = windowManager.currentWindowMetrics.bounds
+                            val maxW = bounds.width().coerceAtLeast(640)
+                            val maxH = bounds.height().coerceAtLeast(360)
+                            val newL = (curr.boundsLeft + dxPx).coerceIn(0, (maxW - 120).coerceAtLeast(0))
+                            val newT = (curr.boundsTop + dyPx).coerceIn(16, (maxH - 80).coerceAtLeast(16))
+                            ioScope.launch {
+                                windows.updateWindowBounds(
+                                    packageName = curr.packageName,
+                                    newLeft = newL,
+                                    newTop = newT,
+                                    newWidth = curr.boundsWidth,
+                                    newHeight = curr.boundsHeight
+                                )
+                            }
+                        },
+                        onResizeWindowBy = { dwPx, dhPx ->
+                            val curr = sessionFlow.value
+                            val bounds = windowManager.currentWindowMetrics.bounds
+                            val maxW = (bounds.width() - 32).coerceAtLeast(320)
+                            val maxH = (bounds.height() - 48).coerceAtLeast(240)
+                            val newW = (curr.boundsWidth + dwPx).coerceIn(260, maxW)
+                            val newH = (curr.boundsHeight + dhPx).coerceIn(190, maxH)
+                            ioScope.launch {
+                                windows.updateWindowBounds(
+                                    packageName = curr.packageName,
+                                    newLeft = curr.boundsLeft,
+                                    newTop = curr.boundsTop,
+                                    newWidth = newW,
+                                    newHeight = newH
+                                )
+                            }
+                        },
+                        onSnapPreset = { preset ->
+                            val curr = sessionFlow.value
+                            ioScope.launch {
+                                windows.applySnapPreset(curr.packageName, preset)
+                            }
+                        },
+                        onSwitchMode = { targetMode ->
+                            val curr = sessionFlow.value
+                            ioScope.launch {
+                                windows.switchWindowMode(
+                                    packageName = curr.packageName,
+                                    targetMode = targetMode
+                                )
+                            }
+                        },
+                        onToggleMinimize = {
+                            windows.toggleMinimize(sessionFlow.value.packageName)
+                        },
+                        onOpacityChange = { op ->
+                            windows.updateWindowOpacity(sessionFlow.value.packageName, op)
+                        },
+                        onFocusRealApp = {
+                            val curr = sessionFlow.value
+                            ioScope.launch {
+                                windows.launchFloatingApp(
+                                    packageName = curr.packageName,
+                                    title = curr.title,
+                                    maxWindows = _currentSettings.value.maxFloatingWindows,
+                                    openNewWindow = false,
+                                    preferredMode = curr.windowMode,
+                                    defaultPresetName = _currentSettings.value.defaultWindowPresetName,
+                                    useTaskbarTrampolineHack = _currentSettings.value.taskbarFreeformHackEnabled
+                                )
+                            }
+                        },
+                        onClose = {
+                            windows.closeWindow(sessionFlow.value.packageName)
+                        },
+                        onAttachVirtualDisplaySurface = { surface, w, h ->
+                            val curr = sessionFlow.value
+                            windows.attachVirtualDisplaySurface(
+                                sessionId = curr.id,
+                                packageName = curr.packageName,
+                                componentShortName = curr.componentShortName,
+                                surface = surface,
+                                widthPx = w,
+                                heightPx = h
+                            )
+                        },
+                        onResizeVirtualDisplaySurface = { w, h ->
+                            windows.resizeVirtualDisplaySurface(sessionFlow.value.id, w, h)
+                        },
+                        onDetachVirtualDisplaySurface = {
+                            windows.detachVirtualDisplaySurface(sessionFlow.value.id)
+                        },
+                        onForwardVirtualDisplayTouch = { ev, x, y, downTime ->
+                            windows.forwardTouchToVirtualDisplay(sessionFlow.value.id, ev, x, y, downTime)
+                        },
+                        onSendVirtualDisplayKey = { keyCode ->
+                            windows.sendKeyToVirtualDisplay(sessionFlow.value.id, keyCode)
+                        },
+                        onRelaunchVirtualDisplay = {
+                            windows.relaunchOnVirtualDisplay(sessionFlow.value.id)
+                        }
+                    )
+                }
+            }
+        }
+
+        val lp = WindowManager.LayoutParams(
+            initialW,
+            initialH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = initialX
+            y = initialY
+            title = "AnyArenaFloatingWin_${win.packageName}"
+        }
+
+        runCatching {
+            windowManager.addView(composeView, lp)
+            floatingWindowOverlays[win.id] = FloatingWindowOverlayHolder(
+                sessionId = win.id,
+                packageName = win.packageName,
+                view = composeView,
+                lp = lp,
+                lifecycleOwner = lifecycleOwner,
+                sessionFlow = sessionFlow
+            )
+        }
+    }
+
+    private fun removeFloatingWindowOverlay(sessionId: String) {
+        val holder = floatingWindowOverlays.remove(sessionId) ?: return
+        runCatching { windowManager.removeViewImmediate(holder.view) }
+        holder.lifecycleOwner.onDestroy()
+    }
+
+    private fun removeAllFloatingWindowOverlays() {
+        val ids = floatingWindowOverlays.keys.toList()
+        for (id in ids) {
+            removeFloatingWindowOverlay(id)
         }
     }
 
@@ -648,6 +936,9 @@ class InGameOverlayWindowController(
 
     fun openSidebarPanel() {
         if (!Settings.canDrawOverlays(context)) return
+        if (_helperApps.value.isEmpty()) {
+            scanHelperAppsInBackground()
+        }
         _isPanelOpen.value = true
         handleWindowView?.visibility = View.GONE
         ensurePanelWindowAttached()
@@ -718,6 +1009,7 @@ class InGameOverlayWindowController(
                         metrics = metrics,
                         pinnedWindowApps = pinned,
                         helperAppCandidates = helpers,
+                        floatingWindowMode = cfg.floatingWindowMode,
                         sessionStartMs = sessionStartMs,
                         sevenDayPlaytimeMinutes = sevenDayMins,
                         isRecording = isRec,
@@ -770,8 +1062,13 @@ class InGameOverlayWindowController(
                                 if (updated.useGlobalDefaults) "Applied to Global profile" else "Applied custom profile setting"
                             )
                         },
+                        onSwitchFloatingWindowMode = { mode ->
+                            ioScope.launch {
+                                preferences.updateSettings { it.copy(floatingWindowMode = mode) }
+                            }
+                        },
                         onLaunchFloatingWindow = { pkg, title, openNewInstance ->
-                            // Addendum 7.2 & 7.6: Close panel, wait ~180 ms, launch freeform with saved/default bounds
+                            // Addendum 7.2 & 7.6: Close panel, wait ~180 ms, launch in selected floating window mode
                             closeSidebarPanel()
                             ioScope.launch {
                                 val resMsg = windows.launchFloatingApp(
@@ -781,7 +1078,10 @@ class InGameOverlayWindowController(
                                     openNewWindow = openNewInstance,
                                     afterPanelCloseDelayMs = 180L,
                                     allowFloatingForCurrentGame = activeProf.allowFloatingWindows,
-                                    reduceMotion = cfg.motionSpeed == com.example.ui.theme.ArenaMotionSpeed.OFF
+                                    reduceMotion = cfg.motionSpeed == com.example.ui.theme.ArenaMotionSpeed.OFF,
+                                    preferredMode = cfg.floatingWindowMode,
+                                    defaultPresetName = cfg.defaultWindowPresetName,
+                                    useTaskbarTrampolineHack = cfg.taskbarFreeformHackEnabled
                                 )
                                 showPanelBanner(resMsg)
                             }
@@ -1062,10 +1362,12 @@ class InGameOverlayWindowController(
             windowManager.addView(composeView, lp)
             hudWindowView = composeView
             hudWindowLp = lp
+            sampler.startFpsCounter()
         }
     }
 
     private fun removeHudWindow() {
+        sampler.stopFpsCounter()
         val view = hudWindowView ?: return
         hudWindowView = null
         hudWindowLp = null
@@ -1075,13 +1377,14 @@ class InGameOverlayWindowController(
     }
 
     /**
-     * Auxiliary non-focusable overlay window for Custom Floating Window Chrome,
-     * Notes, and Stopwatch while in-game.
+     * Auxiliary non-focusable overlay window for Notes and Stopwatch while in-game.
      */
     private fun ensureAuxOverlayAttached() {
         if (auxOverlayView != null || !Settings.canDrawOverlays(context)) return
         val lifecycleOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
         auxLifecycleOwner = lifecycleOwner
+
+        val density = context.resources.displayMetrics.density
 
         val composeView = ComposeView(context).apply {
             setViewTreeLifecycleOwner(lifecycleOwner)
@@ -1089,9 +1392,6 @@ class InGameOverlayWindowController(
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
             setContent {
                 val cfg by _currentSettings.collectAsState()
-                val activeProf by _activeProfile.collectAsState()
-                val metrics by sampler.metrics.collectAsState()
-                val openWins by windows.openWindows.collectAsState()
                 val notesOn by _notesVisible.collectAsState()
                 val swOn by _stopwatchVisible.collectAsState()
                 val swSec by _stopwatchSeconds.collectAsState()
@@ -1109,18 +1409,6 @@ class InGameOverlayWindowController(
                     motionSpeed = cfg.motionSpeed
                 ) {
                     InGameAuxiliaryOverlaysLayer(
-                        openWindows = openWins,
-                        hudVisible = false,
-                        centerOverlayEnabled = activeProf.centerOverlayEnabled,
-                        metrics = metrics,
-                        compactLine = cfg.hudCompactLine,
-                        hudOpacity = cfg.hudOpacity,
-                        onSwitchHudLayout = {
-                            ioScope.launch {
-                                preferences.updateSettings { it.copy(hudCompactLine = !it.hudCompactLine) }
-                            }
-                        },
-                        onCloseHud = { _hudVisible.value = false },
                         notesVisible = notesOn,
                         noteText = noteStr,
                         onNoteTextChange = { text ->
@@ -1136,26 +1424,16 @@ class InGameOverlayWindowController(
                         onToggleStopwatch = { toggleStopwatch() },
                         onResetStopwatch = { resetStopwatch() },
                         onCloseStopwatch = { _stopwatchVisible.value = false },
-                        onMoveResizeWindow = { pkg, l, t, w, h ->
-                            ioScope.launch { windows.updateWindowBounds(pkg, l, t, w, h) }
-                        },
-                        onSnapWindow = { pkg, preset ->
-                            ioScope.launch { windows.applySnapPreset(pkg, preset) }
-                        },
-                        onToggleMinimizeWindow = { pkg -> windows.toggleMinimize(pkg) },
-                        onWindowOpacityChange = { pkg, op -> windows.updateWindowOpacity(pkg, op) },
-                        onTogglePinWindow = { pkg -> windows.togglePinOnTop(pkg) },
-                        onFocusRealApp = { pkg, title ->
-                            ioScope.launch {
-                                windows.launchFloatingApp(
-                                    packageName = pkg,
-                                    title = title,
-                                    maxWindows = cfg.maxFloatingWindows,
-                                    openNewWindow = false
-                                )
-                            }
-                        },
-                        onCloseWindow = { pkg -> windows.closeWindow(pkg) }
+                        onDragAuxBy = { dx, dy ->
+                            val view = auxOverlayView ?: return@InGameAuxiliaryOverlaysLayer
+                            val lp = auxOverlayLp ?: return@InGameAuxiliaryOverlaysLayer
+                            val bounds = windowManager.currentWindowMetrics.bounds
+                            val maxX = (bounds.width() - (160f * density).roundToInt()).coerceAtLeast(0)
+                            val maxY = (bounds.height() - (100f * density).roundToInt()).coerceAtLeast(0)
+                            lp.x = (lp.x + dx.roundToInt()).coerceIn(0, maxX)
+                            lp.y = (lp.y + dy.roundToInt()).coerceIn(0, maxY)
+                            runCatching { windowManager.updateViewLayout(view, lp) }
+                        }
                     )
                 }
             }
@@ -1171,8 +1449,8 @@ class InGameOverlayWindowController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 0
-            y = 0
+            x = (24f * density).roundToInt()
+            y = (84f * density).roundToInt()
             title = "AnyArenaAuxOverlay"
         }
 
@@ -1192,3 +1470,4 @@ class InGameOverlayWindowController(
         auxLifecycleOwner = null
     }
 }
+

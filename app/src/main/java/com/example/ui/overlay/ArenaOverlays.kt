@@ -1,6 +1,11 @@
 package com.example.ui.overlay
 
+import android.graphics.SurfaceTexture
 import android.os.Build
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -33,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Build
@@ -51,6 +57,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.ScreenLockLandscape
 import androidx.compose.material.icons.filled.Search
@@ -94,8 +101,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.data.FloatingWindowMode
 import com.example.data.GameEntity
 import com.example.data.ProfileEntity
 import com.example.system.FeatureCapability
@@ -181,6 +190,8 @@ fun GameAssistantSidebarOverlayWindow(
     stopwatchVisible: Boolean,
     initialBrightness: Int,
     statusBanner: String?,
+    floatingWindowMode: FloatingWindowMode = FloatingWindowMode.TASKBAR_FREEFORM,
+    onSwitchFloatingWindowMode: (FloatingWindowMode) -> Unit = {},
     onRequestClose: () -> Unit,
     onExitAnimationFinished: () -> Unit,
     onBrightnessChanged: (Int, Boolean) -> Unit,
@@ -436,6 +447,8 @@ fun GameAssistantSidebarOverlayWindow(
                                         onSearchQueryChange = { windowsSearchQuery = it },
                                         pinnedApps = pinnedWindowApps,
                                         allHelperApps = helperAppCandidates,
+                                        floatingWindowMode = floatingWindowMode,
+                                        onSwitchFloatingWindowMode = onSwitchFloatingWindowMode,
                                         onBackToTools = { showWindowsLauncherTray = false },
                                         onLaunchApp = { pkg, title, newInstance ->
                                             onLaunchFloatingWindow(pkg, title, newInstance)
@@ -1367,6 +1380,8 @@ private fun SidebarWindowsLauncherTray(
     onSearchQueryChange: (String) -> Unit,
     pinnedApps: List<GameEntity>,
     allHelperApps: List<InstalledAppCandidate>,
+    floatingWindowMode: FloatingWindowMode,
+    onSwitchFloatingWindowMode: (FloatingWindowMode) -> Unit,
     onBackToTools: () -> Unit,
     onLaunchApp: (String, String, Boolean) -> Unit
 ) {
@@ -1405,6 +1420,50 @@ private fun SidebarWindowsLauncherTray(
                 modifier = Modifier.height(30.dp)
             ) {
                 Text("Back", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        // Quick 2-pill selector for Taskbar Style vs Virtual Display mode
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(ArenaTheme.shapes.buttonShape)
+                .background(colors.surface)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val isTaskbar = floatingWindowMode == FloatingWindowMode.TASKBAR_FREEFORM
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+                    .clip(ArenaTheme.shapes.buttonShape)
+                    .background(if (isTaskbar) colors.accent else colors.surface)
+                    .clickable { onSwitchFloatingWindowMode(FloatingWindowMode.TASKBAR_FREEFORM) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Taskbar Style",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isTaskbar) colors.onAccent else colors.textSecondary,
+                    maxLines = 1
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+                    .clip(ArenaTheme.shapes.buttonShape)
+                    .background(if (!isTaskbar) colors.accent else colors.surface)
+                    .clickable { onSwitchFloatingWindowMode(FloatingWindowMode.VIRTUAL_DISPLAY) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Virtual Display",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (!isTaskbar) colors.onAccent else colors.textSecondary,
+                    maxLines = 1
+                )
             }
         }
 
@@ -1754,18 +1813,10 @@ fun SidebarStaticLayoutIllustration(
 
 /**
  * Layer hosted inside `InGameOverlayWindowController`'s auxiliary `TYPE_APPLICATION_OVERLAY` window
- * for Draggable HUD, Custom Floating Window Chrome, Notes, and Stopwatch while in-game.
+ * for Notes and Stopwatch while in-game.
  */
 @Composable
 fun InGameAuxiliaryOverlaysLayer(
-    openWindows: List<FloatingWindowSession>,
-    hudVisible: Boolean,
-    centerOverlayEnabled: Boolean,
-    metrics: LiveHardwareMetrics,
-    compactLine: Boolean,
-    hudOpacity: Float,
-    onSwitchHudLayout: () -> Unit,
-    onCloseHud: () -> Unit,
     notesVisible: Boolean,
     noteText: String,
     onNoteTextChange: (String) -> Unit,
@@ -1776,39 +1827,12 @@ fun InGameAuxiliaryOverlaysLayer(
     onToggleStopwatch: () -> Unit,
     onResetStopwatch: () -> Unit,
     onCloseStopwatch: () -> Unit,
-    onMoveResizeWindow: (String, Int, Int, Int, Int) -> Unit,
-    onSnapWindow: (String, SnapPreset) -> Unit,
-    onToggleMinimizeWindow: (String) -> Unit,
-    onWindowOpacityChange: (String, Float) -> Unit,
-    onTogglePinWindow: (String) -> Unit,
-    onFocusRealApp: (String, String) -> Unit,
-    onCloseWindow: (String) -> Unit
+    onDragAuxBy: (Float, Float) -> Unit = { _, _ -> }
 ) {
-    Box {
-        openWindows.forEach { win ->
-            CustomFloatingWindowChrome(
-                window = win,
-                onMoveResize = { l, t, w, h -> onMoveResizeWindow(win.packageName, l, t, w, h) },
-                onSnapPreset = { preset -> onSnapWindow(win.packageName, preset) },
-                onToggleMinimize = { onToggleMinimizeWindow(win.packageName) },
-                onOpacityChange = { onWindowOpacityChange(win.packageName, it) },
-                onTogglePin = { onTogglePinWindow(win.packageName) },
-                onLaunchRealApp = { onFocusRealApp(win.packageName, win.title) },
-                onClose = { onCloseWindow(win.packageName) }
-            )
-        }
-
-        if (hudVisible) {
-            DraggableLiveHudOverlay(
-                metrics = metrics,
-                compactLine = compactLine,
-                opacity = hudOpacity,
-                centerAligned = centerOverlayEnabled,
-                onSwitchLayout = onSwitchHudLayout,
-                onClose = onCloseHud
-            )
-        }
-
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.Top
+    ) {
         FloatingNotesAndStopwatchOverlays(
             showNotes = notesVisible,
             noteText = noteText,
@@ -1819,7 +1843,8 @@ fun InGameAuxiliaryOverlaysLayer(
             isRunning = stopwatchRunning,
             onToggleStartPause = onToggleStopwatch,
             onResetStopwatch = onResetStopwatch,
-            onCloseStopwatch = onCloseStopwatch
+            onCloseStopwatch = onCloseStopwatch,
+            onDragBy = onDragAuxBy
         )
     }
 }
@@ -1979,30 +2004,147 @@ fun DraggableLiveHudOverlay(
 }
 
 /**
- * AnyArena Custom Window Chrome Overlay (Addendum 7.3 & 7.5):
- * Provides AnyArena's own title bar chrome per freeform window (drag, resize, minimise, close,
- * opacity, pin-on-top, and fluid morphing size preset dropdown supporting all 6 Taskbar presets:
- * Standard, Large, Maximized, Left half, Right half, Phone size).
+ * Per-window overlay host rendered inside its own dedicated `TYPE_APPLICATION_OVERLAY` window
+ * positioned directly via `WindowManager.LayoutParams.x` and `y` in real screen pixels.
+ *
+ * Modes:
+ * 1. Minimized (`window.isMinimized == true`):
+ *    - Compact `52.dp x 52.dp` Floating App-Icon Bubble that can be dragged anywhere and tapped to restore.
+ * 2. Taskbar Style (`FloatingWindowMode.TASKBAR_FREEFORM`):
+ *    - Slim, non-blocking `34.dp` Top Control Pill docked ABOVE the native Android Freeform window.
+ *    - Never covers or obscures the real freeform app window underneath!
+ * 3. Virtual Display (`FloatingWindowMode.VIRTUAL_DISPLAY`):
+ *    - Full movable, resizable overlay container hosting a live Android `TextureView` connected
+ *      to `DisplayManager.createVirtualDisplay`, with touch forwarding and bottom mini navigation bar.
  */
 @Composable
-fun CustomFloatingWindowChrome(
+fun FloatingWindowOverlayHost(
     window: FloatingWindowSession,
-    onMoveResize: (Int, Int, Int, Int) -> Unit,
+    onDragWindowBy: (Int, Int) -> Unit,
+    onResizeWindowBy: (Int, Int) -> Unit,
     onSnapPreset: (SnapPreset) -> Unit,
+    onSwitchMode: (FloatingWindowMode) -> Unit,
     onToggleMinimize: () -> Unit,
     onOpacityChange: (Float) -> Unit,
-    onTogglePin: () -> Unit,
-    onLaunchRealApp: () -> Unit,
+    onFocusRealApp: () -> Unit,
+    onClose: () -> Unit,
+    onAttachVirtualDisplaySurface: (Surface, Int, Int) -> Unit,
+    onResizeVirtualDisplaySurface: (Int, Int) -> Unit,
+    onDetachVirtualDisplaySurface: () -> Unit,
+    onForwardVirtualDisplayTouch: (MotionEvent, Float, Float, Long) -> Unit,
+    onSendVirtualDisplayKey: (Int) -> Unit,
+    onRelaunchVirtualDisplay: () -> Unit
+) {
+    if (window.isMinimized) {
+        MinimizedFloatingAppBubble(
+            window = window,
+            onDragBy = onDragWindowBy,
+            onRestore = onToggleMinimize
+        )
+        return
+    }
+
+    when (window.windowMode) {
+        FloatingWindowMode.TASKBAR_FREEFORM -> {
+            TaskbarFreeformControlPill(
+                window = window,
+                onDragBy = onDragWindowBy,
+                onSnapPreset = onSnapPreset,
+                onSwitchToVirtualDisplay = { onSwitchMode(FloatingWindowMode.VIRTUAL_DISPLAY) },
+                onToggleMinimize = onToggleMinimize,
+                onOpacityChange = onOpacityChange,
+                onFocusRealApp = onFocusRealApp,
+                onClose = onClose
+            )
+        }
+
+        FloatingWindowMode.VIRTUAL_DISPLAY -> {
+            VirtualDisplayWindowContainer(
+                window = window,
+                onDragBy = onDragWindowBy,
+                onResizeBy = onResizeWindowBy,
+                onSnapPreset = onSnapPreset,
+                onSwitchToTaskbarFreeform = { onSwitchMode(FloatingWindowMode.TASKBAR_FREEFORM) },
+                onToggleMinimize = onToggleMinimize,
+                onOpacityChange = onOpacityChange,
+                onClose = onClose,
+                onAttachSurface = onAttachVirtualDisplaySurface,
+                onResizeSurface = onResizeVirtualDisplaySurface,
+                onDetachSurface = onDetachVirtualDisplaySurface,
+                onForwardTouch = onForwardVirtualDisplayTouch,
+                onSendBackKey = { onSendVirtualDisplayKey(4) },
+                onRelaunchVirtualDisplay = onRelaunchVirtualDisplay
+            )
+        }
+    }
+}
+
+@Composable
+private fun MinimizedFloatingAppBubble(
+    window: FloatingWindowSession,
+    onDragBy: (Int, Int) -> Unit,
+    onRestore: () -> Unit
+) {
+    val colors = ArenaTheme.colors
+    GlassPanel(
+        modifier = Modifier
+            .size(52.dp)
+            .pointerInput(window.id) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    onDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                }
+            }
+            .clickable(onClick = onRestore)
+            .testTag("floating_window_bubble_${window.packageName}"),
+        shape = ArenaTheme.shapes.pillShape,
+        softShadowElevation = 10.dp
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            AppIconAvatar(
+                packageName = window.packageName,
+                contentDescription = window.title,
+                size = 32.dp
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .size(10.dp)
+                    .clip(ArenaTheme.shapes.pillShape)
+                    .background(colors.accent)
+            )
+        }
+    }
+}
+
+/**
+ * Slim, non-blocking 34.dp Top Control Pill for Taskbar Style (`FloatingWindowMode.TASKBAR_FREEFORM`).
+ * Docked cleanly ABOVE the native Android Freeform window so it never covers the app content!
+ */
+@Composable
+private fun TaskbarFreeformControlPill(
+    window: FloatingWindowSession,
+    onDragBy: (Int, Int) -> Unit,
+    onSnapPreset: (SnapPreset) -> Unit,
+    onSwitchToVirtualDisplay: () -> Unit,
+    onToggleMinimize: () -> Unit,
+    onOpacityChange: (Float) -> Unit,
+    onFocusRealApp: () -> Unit,
     onClose: () -> Unit
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
     val motion = ArenaTheme.motion
+    val density = LocalDensity.current
 
     var showSnapFlyout by remember { mutableStateOf(false) }
     var keepSnapComposed by remember { mutableStateOf(false) }
     val snapMorphProgress = remember { Animatable(0f) }
-    var pendingSnapPreset by remember { mutableStateOf<SnapPreset?>(null) }
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     LaunchedEffect(showSnapFlyout) {
         if (showSnapFlyout) {
@@ -2025,59 +2167,277 @@ fun CustomFloatingWindowChrome(
                 )
             }
             keepSnapComposed = false
-            pendingSnapPreset?.let { preset ->
-                pendingSnapPreset = null
-                onSnapPreset(preset)
+            pendingAction?.let { act ->
+                pendingAction = null
+                act()
             }
         }
     }
 
-    val displayHeight = if (window.isMinimized) 46.dp else window.boundsHeight.dp
+    val pillWidthDp = with(density) { window.boundsWidth.toDp().coerceIn(220.dp, 440.dp) }
+
+    Column(
+        modifier = Modifier
+            .width(pillWidthDp)
+            .alpha(window.opacity)
+            .testTag("taskbar_freeform_pill_${window.packageName}")
+    ) {
+        GlassPanel(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp),
+            shape = ArenaTheme.shapes.pillShape,
+            softShadowElevation = 8.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(window.id) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                        }
+                    }
+                    .padding(horizontal = dimens.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onFocusRealApp)
+                ) {
+                    AppIconAvatar(
+                        packageName = window.packageName,
+                        contentDescription = window.title,
+                        size = 18.dp
+                    )
+                    ArenaChipTag(text = "TASKBAR")
+                    Text(
+                        text = window.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showSnapFlyout = !showSnapFlyout },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CropFree,
+                            contentDescription = "Taskbar Window Sizes & Mode",
+                            tint = if (showSnapFlyout) colors.accent else colors.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onFocusRealApp,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInNew,
+                            contentDescription = "Bring freeform window to front",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onToggleMinimize,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Minimize,
+                            contentDescription = "Minimize to bubble",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close control bar",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (keepSnapComposed || snapMorphProgress.value > 0.005f) {
+            val p = snapMorphProgress.value
+            val clampedP = p.coerceIn(0f, 1.06f)
+            val startSize = 28.dp
+            val targetW = 248.dp
+            val targetH = 290.dp
+            val currentW = startSize + (targetW - startSize) * clampedP
+            val currentH = startSize + (targetH - startSize) * clampedP
+            val currentRadius = (14f + (24f - 14f) * p.coerceIn(0f, 1f)).dp
+            val rowsAlpha = ((p - 0.25f) / 0.50f).coerceIn(0f, 1f)
+
+            Spacer(modifier = Modifier.height(4.dp))
+            GlassPanel(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .width(currentW)
+                    .heightIn(min = startSize, max = currentH),
+                shape = RoundedCornerShape(currentRadius),
+                softShadowElevation = 14.dp
+            ) {
+                if (rowsAlpha > 0.01f) {
+                    Column(
+                        modifier = Modifier
+                            .alpha(rowsAlpha)
+                            .verticalScroll(rememberScrollState())
+                            .padding(dimens.xs)
+                    ) {
+                        GlassDropdownSectionHeader("Taskbar Window Size Presets")
+                        SnapPreset.entries.forEach { preset ->
+                            GlassDropdownItem(
+                                title = preset.label,
+                                selected = window.preset == preset,
+                                onClick = {
+                                    pendingAction = { onSnapPreset(preset) }
+                                    showSnapFlyout = false
+                                }
+                            )
+                        }
+                        GlassInsetDivider()
+                        GlassDropdownItem(
+                            title = "Switch to Virtual Display Mode",
+                            selected = false,
+                            onClick = {
+                                pendingAction = onSwitchToVirtualDisplay
+                                showSnapFlyout = false
+                            }
+                        )
+                        GlassInsetDivider()
+                        Column(modifier = Modifier.padding(horizontal = dimens.sm, vertical = 4.dp)) {
+                            Text(
+                                text = "Bar Opacity ${(window.opacity * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Slider(
+                                value = window.opacity,
+                                onValueChange = onOpacityChange,
+                                valueRange = 0.45f..1.0f
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * In-Overlay Virtual Display Window Container (`FloatingWindowMode.VIRTUAL_DISPLAY`):
+ * Renders a real Android `TextureView` connected to `DisplayManager.createVirtualDisplay`,
+ * with top drag titlebar, Taskbar size presets, touch forwarding, corner resize handle,
+ * and bottom mini navigation strip (Back, Re-project, Pop-out to Taskbar Freeform).
+ */
+@Composable
+private fun VirtualDisplayWindowContainer(
+    window: FloatingWindowSession,
+    onDragBy: (Int, Int) -> Unit,
+    onResizeBy: (Int, Int) -> Unit,
+    onSnapPreset: (SnapPreset) -> Unit,
+    onSwitchToTaskbarFreeform: () -> Unit,
+    onToggleMinimize: () -> Unit,
+    onOpacityChange: (Float) -> Unit,
+    onClose: () -> Unit,
+    onAttachSurface: (Surface, Int, Int) -> Unit,
+    onResizeSurface: (Int, Int) -> Unit,
+    onDetachSurface: () -> Unit,
+    onForwardTouch: (MotionEvent, Float, Float, Long) -> Unit,
+    onSendBackKey: () -> Unit,
+    onRelaunchVirtualDisplay: () -> Unit
+) {
+    val colors = ArenaTheme.colors
+    val dimens = ArenaTheme.dimens
+    val motion = ArenaTheme.motion
+
+    var showSnapFlyout by remember { mutableStateOf(false) }
+    var keepSnapComposed by remember { mutableStateOf(false) }
+    val snapMorphProgress = remember { Animatable(0f) }
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    LaunchedEffect(showSnapFlyout) {
+        if (showSnapFlyout) {
+            keepSnapComposed = true
+            if (motion.reduceMotion) {
+                snapMorphProgress.animateTo(1f, tween(140))
+            } else {
+                snapMorphProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
+                )
+            }
+        } else if (keepSnapComposed) {
+            if (motion.reduceMotion) {
+                snapMorphProgress.animateTo(0f, tween(140))
+            } else {
+                snapMorphProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f)
+                )
+            }
+            keepSnapComposed = false
+            pendingAction?.let { act ->
+                pendingAction = null
+                act()
+            }
+        }
+    }
 
     GlassPanel(
         modifier = Modifier
-            .offset { IntOffset(window.boundsLeft, window.boundsTop) }
-            .width(window.boundsWidth.dp)
-            .height(displayHeight)
+            .fillMaxSize()
             .alpha(window.opacity)
-            .testTag("floating_window_chrome_${window.packageName}"),
+            .testTag("virtual_display_window_${window.packageName}"),
         shape = ArenaTheme.shapes.cardShape,
-        softShadowElevation = 10.dp
+        softShadowElevation = 12.dp
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Custom Top Window Chrome Strip (Draggable via Shizuku task resize sync)
+                // 1. Top Draggable Titlebar Chrome (36.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(36.dp)
                         .background(colors.surfaceElevated)
-                        .pointerInput(window.packageName) {
+                        .pointerInput(window.id) {
                             detectDragGestures { change, dragAmount ->
                                 change.consume()
-                                onMoveResize(
-                                    window.boundsLeft + dragAmount.x.roundToInt(),
-                                    window.boundsTop + dragAmount.y.roundToInt(),
-                                    window.boundsWidth,
-                                    window.boundsHeight
-                                )
+                                onDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
                             }
                         }
-                        .padding(horizontal = dimens.sm, vertical = dimens.xs),
+                        .padding(horizontal = dimens.sm),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(dimens.xs),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         AppIconAvatar(
                             packageName = window.packageName,
                             contentDescription = window.title,
-                            size = 20.dp
+                            size = 18.dp
                         )
                         ArenaChipTag(
-                            text = if (window.isFreeformMode5) "FREEFORM" else "SPLIT"
+                            text = if (window.virtualDisplayId > 0) "VD #${window.virtualDisplayId}" else "VIRTUAL"
                         )
                         Text(
                             text = window.title,
@@ -2091,124 +2451,188 @@ fun CustomFloatingWindowChrome(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = { showSnapFlyout = !showSnapFlyout },
-                            modifier = Modifier
-                                .alpha(if (keepSnapComposed) 0f else 1f)
-                                .size(32.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.CropFree,
-                                contentDescription = "Window Size Presets & Opacity",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(dimens.iconSm)
-                            )
-                        }
-                        IconButton(
-                            onClick = onTogglePin,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PushPin,
-                                contentDescription = "Pin on top",
-                                tint = if (window.pinnedOnTop) colors.accent else colors.textSecondary,
-                                modifier = Modifier.size(dimens.iconSm)
+                                contentDescription = "Window Sizes & Mode",
+                                tint = if (showSnapFlyout) colors.accent else colors.textSecondary,
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                         IconButton(
                             onClick = onToggleMinimize,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Minimize,
-                                contentDescription = "Minimise",
+                                contentDescription = "Minimize to bubble",
                                 tint = colors.textSecondary,
-                                modifier = Modifier.size(dimens.iconSm)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                         IconButton(
                             onClick = onClose,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Close window",
+                                contentDescription = "Close Virtual Display",
                                 tint = colors.textSecondary,
-                                modifier = Modifier.size(dimens.iconSm)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
                 }
 
-                if (!window.isMinimized) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(dimens.md)
-                    ) {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(dimens.xs)
-                        ) {
-                            Text(
-                                text = "${window.title} (${window.preset.label})",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = "${window.boundsWidth} × ${window.boundsHeight} px • ${window.launchMethod.description}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                            Button(
-                                onClick = onLaunchRealApp,
-                                shape = ArenaTheme.shapes.buttonShape,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = colors.accent,
-                                    contentColor = colors.onAccent
-                                )
-                            ) {
-                                Text("Focus ${window.title} Window")
+                // 2. Live Android VirtualDisplay TextureView Surface
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(colors.background)
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            var touchDownX = 0f
+                            var touchDownY = 0f
+                            var touchDownTime = 0L
+
+                            TextureView(ctx).apply {
+                                isOpaque = false
+                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(
+                                        st: SurfaceTexture,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        st.setDefaultBufferSize(width.coerceAtLeast(240), height.coerceAtLeast(160))
+                                        onAttachSurface(Surface(st), width, height)
+                                    }
+
+                                    override fun onSurfaceTextureSizeChanged(
+                                        st: SurfaceTexture,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        st.setDefaultBufferSize(width.coerceAtLeast(240), height.coerceAtLeast(160))
+                                        onResizeSurface(width, height)
+                                    }
+
+                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                        onDetachSurface()
+                                        return true
+                                    }
+
+                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                                }
+
+                                setOnTouchListener { _, event ->
+                                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                        touchDownX = event.x
+                                        touchDownY = event.y
+                                        touchDownTime = SystemClock.uptimeMillis()
+                                    }
+                                    onForwardTouch(event, touchDownX, touchDownY, touchDownTime)
+                                    true
+                                }
                             }
                         }
+                    )
+                }
 
-                        // Bottom-right corner resize drag handle
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .size(28.dp)
-                                .clip(ArenaTheme.shapes.chipShape)
-                                .background(colors.surfaceElevated)
-                                .pointerInput(window.packageName) {
-                                    detectDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        onMoveResize(
-                                            window.boundsLeft,
-                                            window.boundsTop,
-                                            (window.boundsWidth + dragAmount.x.roundToInt()).coerceAtLeast(220),
-                                            (window.boundsHeight + dragAmount.y.roundToInt()).coerceAtLeast(150)
-                                        )
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
+                // 3. Bottom Mini Navigation & Status Strip (32.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(32.dp)
+                        .background(colors.surfaceElevated)
+                        .padding(start = dimens.sm, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = onSendBackKey,
+                            modifier = Modifier.size(26.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.CropFree,
-                                contentDescription = "Resize window",
-                                tint = colors.textSecondary,
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Virtual Display Back",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onRelaunchVirtualDisplay,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Re-project app onto Virtual Display",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSwitchToTaskbarFreeform,
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.OpenInNew,
+                                contentDescription = "Switch to Taskbar Freeform",
+                                tint = colors.accent,
                                 modifier = Modifier.size(14.dp)
                             )
                         }
                     }
+
+                    Text(
+                        text = window.virtualDisplayStatus.ifBlank { "VirtualDisplay ready" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 6.dp)
+                    )
+
+                    // Bottom-right corner resize drag handle
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(ArenaTheme.shapes.chipShape)
+                            .background(colors.surface)
+                            .pointerInput(window.id) {
+                                detectDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    onResizeBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CropFree,
+                            contentDescription = "Resize Virtual Display window",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
             }
 
-            // Fluid Morphing Size Preset & Opacity Platter (Addendum 5A & 7.3)
+            // Fluid Morphing Size Preset & Mode Platter
             if (keepSnapComposed || snapMorphProgress.value > 0.005f) {
                 val p = snapMorphProgress.value
                 val clampedP = p.coerceIn(0f, 1.06f)
                 val startSize = 28.dp
                 val targetW = 244.dp
-                val targetH = 260.dp
+                val targetH = 280.dp
                 val currentW = startSize + (targetW - startSize) * clampedP
                 val currentH = startSize + (targetH - startSize) * clampedP
                 val currentRadius = (14f + (24f - 14f) * p.coerceIn(0f, 1f)).dp
@@ -2217,7 +2641,7 @@ fun CustomFloatingWindowChrome(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(top = 34.dp, end = 56.dp)
+                        .padding(top = 38.dp, end = 12.dp)
                         .zIndex(20f)
                 ) {
                     GlassPanel(
@@ -2234,21 +2658,30 @@ fun CustomFloatingWindowChrome(
                                     .verticalScroll(rememberScrollState())
                                     .padding(dimens.xs)
                             ) {
-                                GlassDropdownSectionHeader("Taskbar Window Size Presets")
+                                GlassDropdownSectionHeader("Window Size Presets")
                                 SnapPreset.entries.forEach { preset ->
                                     GlassDropdownItem(
                                         title = preset.label,
                                         selected = window.preset == preset,
                                         onClick = {
-                                            pendingSnapPreset = preset
+                                            pendingAction = { onSnapPreset(preset) }
                                             showSnapFlyout = false
                                         }
                                     )
                                 }
                                 GlassInsetDivider()
+                                GlassDropdownItem(
+                                    title = "Switch to Taskbar Style (Freeform)",
+                                    selected = false,
+                                    onClick = {
+                                        pendingAction = onSwitchToTaskbarFreeform
+                                        showSnapFlyout = false
+                                    }
+                                )
+                                GlassInsetDivider()
                                 Column(modifier = Modifier.padding(horizontal = dimens.sm, vertical = 4.dp)) {
                                     Text(
-                                        text = "Chrome Opacity ${(window.opacity * 100).toInt()}%",
+                                        text = "Window Opacity ${(window.opacity * 100).toInt()}%",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textSecondary
                                     )
@@ -2278,23 +2711,20 @@ fun FloatingNotesAndStopwatchOverlays(
     isRunning: Boolean,
     onToggleStartPause: () -> Unit,
     onResetStopwatch: () -> Unit,
-    onCloseStopwatch: () -> Unit
+    onCloseStopwatch: () -> Unit,
+    onDragBy: (Float, Float) -> Unit = { _, _ -> }
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
 
     if (showNotes) {
-        var noteX by remember { mutableFloatStateOf(300f) }
-        var noteY by remember { mutableFloatStateOf(96f) }
         GlassPanel(
             modifier = Modifier
-                .offset { IntOffset(noteX.roundToInt(), noteY.roundToInt()) }
                 .width(260.dp)
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
-                        noteX = (noteX + dragAmount.x).coerceIn(0f, 1000f)
-                        noteY = (noteY + dragAmount.y).coerceIn(0f, 520f)
+                        onDragBy(dragAmount.x, dragAmount.y)
                     }
                 }
                 .testTag("floating_notes_overlay"),
@@ -2337,21 +2767,17 @@ fun FloatingNotesAndStopwatchOverlays(
     }
 
     if (showStopwatch) {
-        var swX by remember { mutableFloatStateOf(580f) }
-        var swY by remember { mutableFloatStateOf(96f) }
         val mins = elapsedSeconds / 60
         val secs = elapsedSeconds % 60
         val timeFormatted = String.format(Locale.US, "%02d:%02d", mins, secs)
 
         GlassPanel(
             modifier = Modifier
-                .offset { IntOffset(swX.roundToInt(), swY.roundToInt()) }
                 .width(210.dp)
                 .pointerInput(Unit) {
                     detectDragGestures { change, dragAmount ->
                         change.consume()
-                        swX = (swX + dragAmount.x).coerceIn(0f, 1000f)
-                        swY = (swY + dragAmount.y).coerceIn(0f, 520f)
+                        onDragBy(dragAmount.x, dragAmount.y)
                     }
                 }
                 .testTag("floating_stopwatch_overlay"),

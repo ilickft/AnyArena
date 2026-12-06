@@ -523,20 +523,17 @@ class SafetyNetAndSessionEngine(
         }
     }
 
+    private val usageStatsManager by lazy {
+        context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+    }
+
     private suspend fun detectForegroundPackage(): String? {
-        // Event/shell route via Shizuku UserService first, UsageStats fallback second
-        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
-            val res = backend.runShell("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 1")
-            if (res.isSuccess && res.output.isNotBlank()) {
-                val match = Regex("""([a-zA-Z0-9_.]+)/[a-zA-Z0-9_.$]+""").find(res.output)
-                val pkg = match?.groupValues?.getOrNull(1)
-                if (!pkg.isNullOrBlank()) return pkg
-            }
-        }
-        return runCatching {
-            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        // Fast path: in-process UsageStats query (<0.5ms, zero shell process spawn)
+        val usagePkg = runCatching {
             val end = System.currentTimeMillis()
-            val events = usm.queryEvents(end - 60_000L, end)
+            // Query recent 15s window first; if we have no cached foreground package yet, query 60s
+            val windowMs = if (_currentForegroundPackage.value != null) 15_000L else 60_000L
+            val events = usageStatsManager.queryEvents(end - windowMs, end)
             val event = UsageEvents.Event()
             var lastPkg: String? = null
             while (events.hasNextEvent()) {
@@ -545,8 +542,23 @@ class SafetyNetAndSessionEngine(
                     lastPkg = event.packageName
                 }
             }
-            lastPkg
+            lastPkg ?: _currentForegroundPackage.value
         }.getOrNull()
+
+        if (!usagePkg.isNullOrBlank()) {
+            return usagePkg
+        }
+
+        // Fallback to Shizuku dumpsys only when UsageStats returned nothing (e.g., usage access not granted)
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val res = backend.runShell("dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -n 1")
+            if (res.isSuccess && res.output.isNotBlank()) {
+                val match = Regex("""([a-zA-Z0-9_.]+)/[a-zA-Z0-9_.$]+""").find(res.output)
+                val pkg = match?.groupValues?.getOrNull(1)
+                if (!pkg.isNullOrBlank()) return pkg
+            }
+        }
+        return null
     }
 
     suspend fun freeMemoryWithWhitelist(extraProtectedCsv: String = ""): MemoryBoostReport {

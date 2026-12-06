@@ -25,6 +25,7 @@
 
 package com.example.system
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.NotificationChannel
@@ -37,8 +38,16 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.hardware.input.InputManager
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.Surface
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
@@ -46,6 +55,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.ArenaDatabase
 import com.example.data.ArenaPreferences
+import com.example.data.FloatingWindowMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +67,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.lsposed.hiddenapibypass.HiddenApiBypass
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.hypot
 
 enum class SnapPreset(val label: String) {
     STANDARD("Standard (Centered 1/4 inset)"),
@@ -69,8 +81,10 @@ enum class SnapPreset(val label: String) {
 
 enum class FreeformLaunchMethod(val description: String) {
     UNPROBED("Not yet launched"),
-    IN_PROCESS_ACTIVITY_OPTIONS("In-process ActivityOptions (windowingMode 5)"),
+    IN_PROCESS_ACTIVITY_OPTIONS("Taskbar ActivityOptions (windowingMode 5)"),
+    TASKBAR_TRAMPOLINE_FREEFORM("Taskbar Trampoline Activity (windowingMode 5)"),
     SHIZUKU_SHELL_AM_START("Shizuku shell am start --windowingMode 5 + am task resize"),
+    VIRTUAL_DISPLAY_CONTAINER("Android VirtualDisplay Container"),
     SPLIT_SCREEN_ADJACENT("Split-screen fallback (FLAG_ACTIVITY_LAUNCH_ADJACENT)"),
     BLOCKED("Blocked")
 }
@@ -80,7 +94,10 @@ data class FloatingWindowSession(
     val packageName: String,
     val componentShortName: String = "",
     val title: String,
+    val windowMode: FloatingWindowMode = FloatingWindowMode.TASKBAR_FREEFORM,
     val taskId: Int = -1,
+    val virtualDisplayId: Int = -1,
+    val virtualDisplayStatus: String = "",
     val preset: SnapPreset = SnapPreset.STANDARD,
     val boundsLeft: Int = 120,
     val boundsTop: Int = 70,
@@ -93,12 +110,134 @@ data class FloatingWindowSession(
     val launchMethod: FreeformLaunchMethod = FreeformLaunchMethod.IN_PROCESS_ACTIVITY_OPTIONS
 )
 
+/**
+ * Transparent, zero-animation trampoline activity inspired by farmerbb/Taskbar's
+ * DummyActivity / InvisibleActivityFreeform.
+ *
+ * Launching a freeform window from inside a real resizeable Activity context
+ * ensures Android's WindowManager honours ActivityOptions.setLaunchWindowingMode(5)
+ * and setLaunchBounds(Rect) even when triggered from a background overlay service.
+ */
+class TaskbarFreeformTrampolineActivity : Activity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+        handleLaunchIntent(intent)
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) {
+            handleLaunchIntent(intent)
+        }
+        finish()
+        @Suppress("DEPRECATION")
+        overridePendingTransition(0, 0)
+    }
+
+    private fun handleLaunchIntent(trampolineIntent: Intent) {
+        val pkg = trampolineIntent.getStringExtra(EXTRA_TARGET_PKG) ?: return
+        val cls = trampolineIntent.getStringExtra(EXTRA_TARGET_CLS) ?: return
+        val left = trampolineIntent.getIntExtra(EXTRA_BOUNDS_L, 120)
+        val top = trampolineIntent.getIntExtra(EXTRA_BOUNDS_T, 70)
+        val right = trampolineIntent.getIntExtra(EXTRA_BOUNDS_R, 720)
+        val bottom = trampolineIntent.getIntExtra(EXTRA_BOUNDS_B, 420)
+        val openNew = trampolineIntent.getBooleanExtra(EXTRA_OPEN_NEW, false)
+        val reduceMotion = trampolineIntent.getBooleanExtra(EXTRA_REDUCE_MOTION, false)
+        val isSingleTaskOrInstance = trampolineIntent.getBooleanExtra(EXTRA_SINGLE_TASK, false)
+
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                HiddenApiBypass.addHiddenApiExemptions(
+                    "Landroid/app/ActivityOptions;",
+                    "Landroid/app/ActivityTaskManager;"
+                )
+            }
+            val targetIntent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = ComponentName(pkg, cls)
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                if (reduceMotion) {
+                    addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                }
+                if (openNew) {
+                    addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                    if (isSingleTaskOrInstance) {
+                        addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+                    }
+                }
+            }
+            val options = ActivityOptions.makeBasic()
+            val setModeMethod = ActivityOptions::class.java.getMethod(
+                "setLaunchWindowingMode",
+                Int::class.javaPrimitiveType
+            )
+            setModeMethod.isAccessible = true
+            setModeMethod.invoke(options, 5) // WINDOWING_MODE_FREEFORM = 5
+            options.setLaunchBounds(Rect(left, top, right, bottom))
+            startActivity(targetIntent, options.toBundle())
+        }
+    }
+
+    companion object {
+        private const val EXTRA_TARGET_PKG = "extra_target_pkg"
+        private const val EXTRA_TARGET_CLS = "extra_target_cls"
+        private const val EXTRA_BOUNDS_L = "extra_bounds_l"
+        private const val EXTRA_BOUNDS_T = "extra_bounds_t"
+        private const val EXTRA_BOUNDS_R = "extra_bounds_r"
+        private const val EXTRA_BOUNDS_B = "extra_bounds_b"
+        private const val EXTRA_OPEN_NEW = "extra_open_new"
+        private const val EXTRA_REDUCE_MOTION = "extra_reduce_motion"
+        private const val EXTRA_SINGLE_TASK = "extra_single_task"
+
+        fun createIntent(
+            context: Context,
+            componentName: ComponentName,
+            bounds: Rect,
+            openNewWindow: Boolean,
+            reduceMotion: Boolean,
+            isSingleTaskOrInstance: Boolean
+        ): Intent {
+            return Intent(context, TaskbarFreeformTrampolineActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                putExtra(EXTRA_TARGET_PKG, componentName.packageName)
+                putExtra(EXTRA_TARGET_CLS, componentName.className)
+                putExtra(EXTRA_BOUNDS_L, bounds.left)
+                putExtra(EXTRA_BOUNDS_T, bounds.top)
+                putExtra(EXTRA_BOUNDS_R, bounds.right)
+                putExtra(EXTRA_BOUNDS_B, bounds.bottom)
+                putExtra(EXTRA_OPEN_NEW, openNewWindow)
+                putExtra(EXTRA_REDUCE_MOTION, reduceMotion)
+                putExtra(EXTRA_SINGLE_TASK, isSingleTaskOrInstance)
+            }
+        }
+    }
+}
+
+private class ActiveVirtualDisplayHolder(
+    val sessionId: String,
+    val packageName: String,
+    val componentShortName: String,
+    var virtualDisplay: VirtualDisplay,
+    var surface: Surface,
+    var widthPx: Int,
+    var heightPx: Int,
+    var densityDpi: Int
+)
+
 class FloatingWindowController(
     private val context: Context,
     private val backend: PrivilegedBackend,
     private val database: ArenaDatabase,
     private val bootstrap: PermissionBootstrapAndProbes
 ) {
+    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val _openWindows = MutableStateFlow<List<FloatingWindowSession>>(emptyList())
     val openWindows: StateFlow<List<FloatingWindowSession>> = _openWindows.asStateFlow()
 
@@ -110,6 +249,8 @@ class FloatingWindowController(
 
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val virtualDisplays = ConcurrentHashMap<String, ActiveVirtualDisplayHolder>()
 
     private var hasWarnedFocusPause = false
     private var hiddenApiExempted = false
@@ -125,7 +266,9 @@ class FloatingWindowController(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 HiddenApiBypass.addHiddenApiExemptions(
                     "Landroid/app/ActivityOptions;",
-                    "Landroid/app/ActivityTaskManager;"
+                    "Landroid/app/ActivityTaskManager;",
+                    "Landroid/hardware/input/InputManager;",
+                    "Landroid/view/MotionEvent;"
                 )
             }
             hiddenApiExempted = true
@@ -157,6 +300,7 @@ class FloatingWindowController(
             append("settings put global enable_freeform_support 1; ")
             append("settings put secure enable_freeform_support 1; ")
             append("settings put global force_resizable_activities 1; ")
+            append("settings put global enable_non_resizable_multi_window 1; ")
             append("settings get global enable_freeform_support; ")
             append("settings get secure enable_freeform_support")
         }
@@ -173,9 +317,9 @@ class FloatingWindowController(
         } else {
             bootstrap.updateFreeformCapability(
                 false,
-                "OEM restricts enable_freeform_support — using Split-Screen fallback"
+                "OEM restricts enable_freeform_support — Virtual Display or Split-Screen available"
             )
-            "OEM restricts freeform key — using Split-Screen & AnyArena Custom Window Chrome."
+            "OEM restricts freeform key — use Virtual Display mode or Split-Screen."
         }
         _statusBanner.value = message
         return message
@@ -209,19 +353,19 @@ class FloatingWindowController(
 
         val dw = winBounds.width().coerceAtLeast(dp(640))
         val dh = winBounds.height().coerceAtLeast(dp(360))
-        val topBar = insets.top.coerceAtLeast(dp(24))
-        val usableH = (dh - topBar).coerceAtLeast(dp(280))
+        val topBar = (insets.top + dp(38)).coerceAtLeast(dp(44))
+        val usableH = (dh - topBar).coerceAtLeast(dp(260))
 
         return when (preset) {
             SnapPreset.STANDARD -> {
-                // Centered, inset 1/4 on each side
+                // Centered, inset 1/4 on each side (farmerbb/Taskbar standard size)
                 val insetX = dw / 4
-                val insetY = usableH / 4
+                val insetY = usableH / 5
                 Rect(
                     insetX,
-                    topBar + insetY,
+                    (topBar + insetY / 2).coerceAtLeast(topBar),
                     dw - insetX,
-                    dh - insetY
+                    (dh - insetY / 2).coerceAtMost(dh - dp(12))
                 )
             }
             SnapPreset.LARGE -> {
@@ -230,16 +374,16 @@ class FloatingWindowController(
                 val insetY = usableH / 8
                 Rect(
                     insetX,
-                    topBar + insetY,
+                    (topBar + insetY / 2).coerceAtLeast(topBar),
                     dw - insetX,
-                    dh - insetY
+                    (dh - insetY / 2).coerceAtMost(dh - dp(10))
                 )
             }
             SnapPreset.MAXIMIZED -> {
                 val margin = dp(12)
                 Rect(
                     margin,
-                    topBar + dp(6),
+                    topBar,
                     dw - margin,
                     dh - margin
                 )
@@ -248,7 +392,7 @@ class FloatingWindowController(
                 val margin = dp(12)
                 Rect(
                     margin,
-                    topBar + dp(6),
+                    topBar,
                     dw / 2 - dp(6),
                     dh - margin
                 )
@@ -257,7 +401,7 @@ class FloatingWindowController(
                 val margin = dp(12)
                 Rect(
                     dw / 2 + dp(6),
-                    topBar + dp(6),
+                    topBar,
                     dw - margin,
                     dh - margin
                 )
@@ -272,9 +416,9 @@ class FloatingWindowController(
                     orientation == ActivityInfo.SCREEN_ORIENTATION_FULL_USER
 
                 val phoneW = if (isLandscapeTarget) dp(560).coerceAtMost(dw - dp(48)) else dp(320).coerceAtMost(dw / 2)
-                val phoneH = if (isLandscapeTarget) dp(310).coerceAtMost(usableH - dp(24)) else dp(520).coerceAtMost(usableH - dp(16))
+                val phoneH = if (isLandscapeTarget) dp(310).coerceAtMost(usableH - dp(16)) else dp(500).coerceAtMost(usableH - dp(12))
                 val left = (dw - phoneW) / 2
-                val top = topBar + (usableH - phoneH) / 2
+                val top = (topBar + (usableH - phoneH) / 2).coerceAtLeast(topBar)
                 Rect(left, top, left + phoneW, top + phoneH)
             }
         }
@@ -303,14 +447,13 @@ class FloatingWindowController(
     }
 
     /**
-     * Taskbar-style Freeform Window Launch (Addendum 7.2, 7.3, 7.4):
-     * - Rejects games (only helper apps go in floating windows).
-     * - Checks per-game allowFloatingWindows setting.
-     * - Waits [afterPanelCloseDelayMs] (default 180 ms when launched from sidebar) before starting activity.
-     * - Normal tap brings existing window to front; long-press ([openNewWindow] = true) opens another window.
-     * - Restores saved per-app bounds or preset from Room (`SavedWindowSizes`).
-     * - Uses ActivityOptions reflection (`setLaunchWindowingMode(5)` + `setLaunchBounds(Rect)`),
-     *   falling back to Shizuku shell (`am start --windowingMode 5` + `am task resize`), then split-screen.
+     * Launches a floating window in either:
+     * 1. [FloatingWindowMode.TASKBAR_FREEFORM]: Native Android Freeform window (farmerbb/Taskbar style),
+     *    using ActivityOptions.setLaunchWindowingMode(5) + setLaunchBounds(Rect), optional Taskbar
+     *    trampoline activity, and Shizuku `am start --windowingMode 5` / `am task resize`.
+     *    Never covers the app with an opaque box; only optionally docks a slim 34dp control pill above it.
+     * 2. [FloatingWindowMode.VIRTUAL_DISPLAY]: In-overlay Android VirtualDisplay container (`DisplayManager.createVirtualDisplay`)
+     *    where the target app is projected onto a live TextureView surface inside a movable, resizable overlay window.
      */
     suspend fun launchFloatingApp(
         packageName: String,
@@ -319,7 +462,10 @@ class FloatingWindowController(
         openNewWindow: Boolean = false,
         afterPanelCloseDelayMs: Long = 0L,
         allowFloatingForCurrentGame: Boolean = true,
-        reduceMotion: Boolean = false
+        reduceMotion: Boolean = false,
+        preferredMode: FloatingWindowMode = FloatingWindowMode.TASKBAR_FREEFORM,
+        defaultPresetName: String = "STANDARD",
+        useTaskbarTrampolineHack: Boolean = true
     ): String {
         if (!allowFloatingForCurrentGame) {
             val msg = "Floating windows are disabled in this game's profile."
@@ -336,12 +482,21 @@ class FloatingWindowController(
         val current = _openWindows.value
         val existingWindow = current.firstOrNull { it.packageName == packageName }
 
-        // Normal tap when app already has a window: bring to front instead of creating a duplicate (Addendum 7.2)
+        // Normal tap when app already has a window: un-minimize and bring to front instead of creating a duplicate
         if (existingWindow != null && !openNewWindow) {
             if (afterPanelCloseDelayMs > 0L) {
                 delay(afterPanelCloseDelayMs.coerceIn(100L, 300L))
             }
-            bringExistingWindowToFront(existingWindow)
+            if (existingWindow.isMinimized) {
+                _openWindows.value = _openWindows.value.map { win ->
+                    if (win.id == existingWindow.id) win.copy(isMinimized = false) else win
+                }
+            }
+            if (existingWindow.windowMode == FloatingWindowMode.TASKBAR_FREEFORM) {
+                bringExistingWindowToFront(existingWindow)
+            } else {
+                relaunchOnVirtualDisplay(existingWindow.id)
+            }
             val msg = "Brought ${existingWindow.title} to front"
             _statusBanner.value = msg
             return msg
@@ -361,21 +516,59 @@ class FloatingWindowController(
         }
         val (componentName, activityInfo) = resolvedPair
 
-        // Load saved per-app bounds or preset (Addendum 7.3: Taskbar SavedWindowSizes)
+        val fallbackPreset = runCatching { SnapPreset.valueOf(defaultPresetName) }.getOrDefault(SnapPreset.STANDARD)
         val savedEntity = database.dao().getGame(packageName)
-        val (savedPreset, savedRect) = parseSavedBoundsOrDefault(savedEntity?.floatingBoundsCsv, activityInfo)
+        val (savedPreset, savedRect) = parseSavedBoundsOrDefault(
+            csv = savedEntity?.floatingBoundsCsv,
+            activityInfo = activityInfo,
+            defaultPreset = fallbackPreset
+        )
 
-        // Wait 100-300 ms after closing sidebar panel so panel animation does not fight the new window (Addendum 7.2)
         if (afterPanelCloseDelayMs > 0L) {
             delay(afterPanelCloseDelayMs.coerceIn(100L, 300L))
         }
 
+        val sessionId = if (openNewWindow) "${packageName}_${System.currentTimeMillis()}" else packageName
+
+        // Branch 1: VIRTUAL DISPLAY MODE
+        if (preferredMode == FloatingWindowMode.VIRTUAL_DISPLAY) {
+            val vdSession = FloatingWindowSession(
+                id = sessionId,
+                packageName = packageName,
+                componentShortName = componentName.flattenToShortString(),
+                title = title,
+                windowMode = FloatingWindowMode.VIRTUAL_DISPLAY,
+                taskId = -1,
+                virtualDisplayId = -1,
+                virtualDisplayStatus = "Initializing VirtualDisplay surface...",
+                preset = savedPreset,
+                boundsLeft = savedRect.left,
+                boundsTop = savedRect.top,
+                boundsWidth = savedRect.width(),
+                boundsHeight = savedRect.height(),
+                isFreeformMode5 = true,
+                launchMethod = FreeformLaunchMethod.VIRTUAL_DISPLAY_CONTAINER
+            )
+            _openWindows.value = if (openNewWindow) {
+                current + vdSession
+            } else {
+                current.filterNot { it.packageName == packageName } + vdSession
+            }
+            persistAppBounds(packageName, title, savedPreset, savedRect)
+            val msg = "Opened $title in Virtual Display (${savedPreset.name.lowercase()})"
+            _statusBanner.value = msg
+            return msg
+        }
+
+        // Branch 2: TASKBAR STYLE (NATIVE FREEFORM MODE 5)
         val (freeformSupported, freeformReason) = refreshFreeformState()
         if (!freeformSupported && backend.state.value == ShizukuConnectionState.READY_BOUND) {
             setupFreeformSupport()
         }
 
-        // Build explicit launcher intent per Addendum 7.2
+        val isSingleTaskOrInstance = activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK ||
+            activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
+
         val launchIntent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_LAUNCHER)
             component = componentName
@@ -385,9 +578,7 @@ class FloatingWindowController(
             }
             if (openNewWindow) {
                 addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-                if (activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK ||
-                    activityInfo.launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
-                ) {
+                if (isSingleTaskOrInstance) {
                     addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
                 }
             }
@@ -398,38 +589,59 @@ class FloatingWindowController(
         var resolvedTaskId = -1
         var failureDetail = ""
 
-        // Step 1: Try Taskbar in-process ActivityOptions launch with reflection setLaunchWindowingMode(5)
-        val skipInProcess = _activeLaunchMethod.value == FreeformLaunchMethod.SHIZUKU_SHELL_AM_START
-        if (!skipInProcess) {
-            ensureHiddenApiExemption()
-            val inProcessResult = runCatching {
-                val options = ActivityOptions.makeBasic()
-                val setModeMethod = ActivityOptions::class.java.getMethod(
-                    "setLaunchWindowingMode",
-                    Int::class.javaPrimitiveType
-                )
-                setModeMethod.isAccessible = true
-                setModeMethod.invoke(options, 5) // WINDOWING_MODE_FREEFORM = 5
-                options.setLaunchBounds(savedRect)
-                context.startActivity(launchIntent, options.toBundle())
+        // Step 1: Try Taskbar in-process ActivityOptions launch with reflection setLaunchWindowingMode(5) + setLaunchBounds(savedRect)
+        ensureHiddenApiExemption()
+        val inProcessResult = runCatching {
+            val options = ActivityOptions.makeBasic()
+            val setModeMethod = ActivityOptions::class.java.getMethod(
+                "setLaunchWindowingMode",
+                Int::class.javaPrimitiveType
+            )
+            setModeMethod.isAccessible = true
+            setModeMethod.invoke(options, 5) // WINDOWING_MODE_FREEFORM = 5
+            options.setLaunchBounds(savedRect)
+            context.startActivity(launchIntent, options.toBundle())
+        }
+        if (inProcessResult.isSuccess) {
+            launchedMode5 = true
+            usedMethod = FreeformLaunchMethod.IN_PROCESS_ACTIVITY_OPTIONS
+            _activeLaunchMethod.value = usedMethod
+            bootstrap.updateFreeformCapability(
+                true,
+                "Verified: Taskbar ActivityOptions.setLaunchWindowingMode(5)"
+            )
+            if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                resolvedTaskId = findAndResizeTaskViaShizuku(packageName, savedRect)
             }
-            if (inProcessResult.isSuccess) {
-                launchedMode5 = true
-                usedMethod = FreeformLaunchMethod.IN_PROCESS_ACTIVITY_OPTIONS
-                _activeLaunchMethod.value = usedMethod
-                bootstrap.updateFreeformCapability(
-                    true,
-                    "Verified: In-process ActivityOptions.setLaunchWindowingMode(5)"
+        } else {
+            failureDetail = inProcessResult.exceptionOrNull()?.javaClass?.simpleName ?: "Reflection blocked"
+        }
+
+        // Step 2: If direct service startActivity failed and Taskbar Freeform Hack is enabled, use TaskbarFreeformTrampolineActivity
+        if (!launchedMode5 && useTaskbarTrampolineHack) {
+            val trampolineRes = runCatching {
+                val trampIntent = TaskbarFreeformTrampolineActivity.createIntent(
+                    context = context,
+                    componentName = componentName,
+                    bounds = savedRect,
+                    openNewWindow = openNewWindow,
+                    reduceMotion = reduceMotion,
+                    isSingleTaskOrInstance = isSingleTaskOrInstance
                 )
+                context.startActivity(trampIntent)
+            }
+            if (trampolineRes.isSuccess) {
+                launchedMode5 = true
+                usedMethod = FreeformLaunchMethod.TASKBAR_TRAMPOLINE_FREEFORM
+                _activeLaunchMethod.value = usedMethod
                 if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                    delay(120L)
                     resolvedTaskId = findAndResizeTaskViaShizuku(packageName, savedRect)
                 }
-            } else {
-                failureDetail = inProcessResult.exceptionOrNull()?.javaClass?.simpleName ?: "Reflection blocked"
             }
         }
 
-        // Step 2: Fallback A — Shizuku shell `am start --windowingMode 5` + `am task resize` (Addendum 7.4a)
+        // Step 3: Fallback A — Shizuku shell `am start --windowingMode 5` + `am task resize`
         if (!launchedMode5 && backend.state.value == ShizukuConnectionState.READY_BOUND) {
             val multiFlag = if (openNewWindow) "--activity-multiple-task " else ""
             val compStr = componentName.flattenToShortString()
@@ -448,7 +660,7 @@ class FloatingWindowController(
             }
         }
 
-        // Step 3: Fallback B — Split-screen launch (FLAG_ACTIVITY_LAUNCH_ADJACENT) (Addendum 7.4b)
+        // Step 4: Fallback B — Split-screen launch (FLAG_ACTIVITY_LAUNCH_ADJACENT)
         if (!launchedMode5) {
             val splitRes = runCatching {
                 val adjacentIntent = Intent(launchIntent).apply {
@@ -475,12 +687,12 @@ class FloatingWindowController(
             }
         }
 
-        val sessionId = if (openNewWindow) "${packageName}_${System.currentTimeMillis()}" else packageName
         val session = FloatingWindowSession(
             id = sessionId,
             packageName = packageName,
             componentShortName = componentName.flattenToShortString(),
             title = title,
+            windowMode = FloatingWindowMode.TASKBAR_FREEFORM,
             taskId = resolvedTaskId,
             preset = savedPreset,
             boundsLeft = savedRect.left,
@@ -506,8 +718,9 @@ class FloatingWindowController(
         }
 
         val status = when (usedMethod) {
-            FreeformLaunchMethod.IN_PROCESS_ACTIVITY_OPTIONS ->
-                "Opened $title in Freeform (${savedPreset.name.lowercase()})$focusNote"
+            FreeformLaunchMethod.IN_PROCESS_ACTIVITY_OPTIONS,
+            FreeformLaunchMethod.TASKBAR_TRAMPOLINE_FREEFORM ->
+                "Opened $title in Taskbar Freeform (${savedPreset.name.lowercase()})$focusNote"
             FreeformLaunchMethod.SHIZUKU_SHELL_AM_START ->
                 "Opened $title via Shizuku Freeform task #$resolvedTaskId$focusNote"
             FreeformLaunchMethod.SPLIT_SCREEN_ADJACENT ->
@@ -518,9 +731,315 @@ class FloatingWindowController(
         return status
     }
 
-    private suspend fun bringExistingWindowToFront(session: FloatingWindowSession) {
-        if (session.taskId > 0 && backend.state.value == ShizukuConnectionState.READY_BOUND) {
+    /**
+     * Switches an open floating window between [FloatingWindowMode.TASKBAR_FREEFORM]
+     * and [FloatingWindowMode.VIRTUAL_DISPLAY] live without losing its bounds.
+     */
+    suspend fun switchWindowMode(packageName: String, targetMode: FloatingWindowMode) {
+        val win = _openWindows.value.firstOrNull { it.packageName == packageName } ?: return
+        if (win.windowMode == targetMode) return
+
+        if (targetMode == FloatingWindowMode.TASKBAR_FREEFORM) {
+            releaseVirtualDisplayForSession(win.id)
+            _openWindows.value = _openWindows.value.map {
+                if (it.id == win.id) {
+                    it.copy(
+                        windowMode = FloatingWindowMode.TASKBAR_FREEFORM,
+                        virtualDisplayId = -1,
+                        virtualDisplayStatus = "",
+                        isMinimized = false,
+                        launchMethod = FreeformLaunchMethod.IN_PROCESS_ACTIVITY_OPTIONS
+                    )
+                } else {
+                    it
+                }
+            }
+            val updated = _openWindows.value.firstOrNull { it.id == win.id } ?: return
+            bringExistingWindowToFront(updated)
+            _statusBanner.value = "Switched ${win.title} to Taskbar Style (Native Freeform)"
+        } else {
+            _openWindows.value = _openWindows.value.map {
+                if (it.id == win.id) {
+                    it.copy(
+                        windowMode = FloatingWindowMode.VIRTUAL_DISPLAY,
+                        isMinimized = false,
+                        virtualDisplayStatus = "Creating VirtualDisplay surface...",
+                        launchMethod = FreeformLaunchMethod.VIRTUAL_DISPLAY_CONTAINER
+                    )
+                } else {
+                    it
+                }
+            }
+            _statusBanner.value = "Switched ${win.title} to Virtual Display Container"
+        }
+    }
+
+    /**
+     * Called when the `TextureView` inside a `VIRTUAL_DISPLAY` overlay window has a ready [Surface].
+     * Creates an Android [VirtualDisplay] via [DisplayManager.createVirtualDisplay] and launches
+     * the target activity onto its `displayId`.
+     */
+    fun attachVirtualDisplaySurface(
+        sessionId: String,
+        packageName: String,
+        componentShortName: String,
+        surface: Surface,
+        widthPx: Int,
+        heightPx: Int
+    ) {
+        val safeW = widthPx.coerceAtLeast(240)
+        val safeH = heightPx.coerceAtLeast(160)
+        val dpi = (context.resources.displayMetrics.densityDpi * 0.85f).toInt().coerceIn(160, 480)
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+
+        val existing = virtualDisplays[sessionId]
+        if (existing != null) {
+            existing.surface = surface
+            existing.widthPx = safeW
+            existing.heightPx = safeH
+            runCatching {
+                existing.virtualDisplay.surface = surface
+                existing.virtualDisplay.resize(safeW, safeH, dpi)
+            }
+            return
+        }
+
+        val vdName = "AnyArenaVD_${packageName.substringAfterLast('.').take(10)}"
+        val flagsPublic = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+        val vd = runCatching {
+            dm.createVirtualDisplay(vdName, safeW, safeH, dpi, surface, flagsPublic)
+        }.getOrElse {
+            runCatching {
+                dm.createVirtualDisplay(
+                    vdName,
+                    safeW,
+                    safeH,
+                    dpi,
+                    surface,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                )
+            }.getOrNull()
+        }
+
+        if (vd == null) {
+            updateVirtualDisplaySessionStatus(
+                sessionId = sessionId,
+                displayId = -1,
+                status = "VirtualDisplay creation blocked by ROM — tap Freeform to pop out"
+            )
+            return
+        }
+
+        val displayId = vd.display?.displayId ?: -1
+        virtualDisplays[sessionId] = ActiveVirtualDisplayHolder(
+            sessionId = sessionId,
+            packageName = packageName,
+            componentShortName = componentShortName,
+            virtualDisplay = vd,
+            surface = surface,
+            widthPx = safeW,
+            heightPx = safeH,
+            densityDpi = dpi
+        )
+        updateVirtualDisplaySessionStatus(
+            sessionId = sessionId,
+            displayId = displayId,
+            status = "Display #$displayId active (${safeW}×${safeH})"
+        )
+        controllerScope.launch {
+            launchActivityOntoVirtualDisplay(sessionId, packageName, componentShortName, displayId)
+        }
+    }
+
+    fun resizeVirtualDisplaySurface(sessionId: String, widthPx: Int, heightPx: Int) {
+        val holder = virtualDisplays[sessionId] ?: return
+        val safeW = widthPx.coerceAtLeast(240)
+        val safeH = heightPx.coerceAtLeast(160)
+        holder.widthPx = safeW
+        holder.heightPx = safeH
+        runCatching {
+            holder.virtualDisplay.resize(safeW, safeH, holder.densityDpi)
+        }
+    }
+
+    fun detachVirtualDisplaySurface(sessionId: String) {
+        // Keep VirtualDisplay alive across surface size adjustments; full release happens on closeWindow
+        val holder = virtualDisplays[sessionId] ?: return
+        runCatching { holder.virtualDisplay.surface = null }
+    }
+
+    private fun releaseVirtualDisplayForSession(sessionId: String) {
+        val holder = virtualDisplays.remove(sessionId) ?: return
+        runCatching { holder.virtualDisplay.release() }
+        runCatching { holder.surface.release() }
+    }
+
+    fun relaunchOnVirtualDisplay(sessionId: String) {
+        val holder = virtualDisplays[sessionId] ?: return
+        val dispId = holder.virtualDisplay.display?.displayId ?: return
+        controllerScope.launch {
+            launchActivityOntoVirtualDisplay(
+                sessionId = sessionId,
+                packageName = holder.packageName,
+                componentShortName = holder.componentShortName,
+                displayId = dispId
+            )
+        }
+    }
+
+    private suspend fun launchActivityOntoVirtualDisplay(
+        sessionId: String,
+        packageName: String,
+        componentShortName: String,
+        displayId: Int
+    ) {
+        if (displayId <= 0) return
+        val resolved = resolveLauncherActivity(packageName)
+        val compName = resolved?.first
+        val compStr = componentShortName.ifBlank { compName?.flattenToShortString() ?: packageName }
+
+        var projectedOk = false
+        var detail = ""
+
+        // 1. Prefer Shizuku shell `am start --display <displayId>` because shell UID 2000 can embed any activity onto a VirtualDisplay
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val res = backend.runShell(
+                "am start --display $displayId --activity-Brought-to-front -n $compStr 2>&1 || am start --display $displayId -n $compStr 2>&1"
+            )
+            if (res.isSuccess && !res.output.contains("SecurityException", ignoreCase = true) &&
+                !res.output.contains("Error:", ignoreCase = true)
+            ) {
+                projectedOk = true
+                detail = "Projected via Shizuku onto VirtualDisplay #$displayId"
+            } else {
+                detail = res.output.lineSequence().firstOrNull { it.isNotBlank() } ?: "Shizuku display launch warning"
+            }
+        }
+
+        // 2. Also attempt in-process ActivityOptions.setLaunchDisplayId(displayId)
+        if (!projectedOk && compName != null) {
+            ensureHiddenApiExemption()
+            val inProc = runCatching {
+                val intent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    component = compName
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                }
+                val options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
+                context.startActivity(intent, options.toBundle())
+            }
+            if (inProc.isSuccess) {
+                projectedOk = true
+                detail = "Projected onto VirtualDisplay #$displayId"
+            } else {
+                val errMsg = inProc.exceptionOrNull()?.message ?: "Activity embedding restricted"
+                detail = if (backend.state.value != ShizukuConnectionState.READY_BOUND) {
+                    "Bind Shizuku to project non-embeddable apps, or tap Freeform button (↗)"
+                } else {
+                    "OEM restricts VirtualDisplay embedding ($errMsg) — tap Freeform (↗)"
+                }
+            }
+        }
+
+        updateVirtualDisplaySessionStatus(
+            sessionId = sessionId,
+            displayId = displayId,
+            status = detail
+        )
+    }
+
+    private fun updateVirtualDisplaySessionStatus(sessionId: String, displayId: Int, status: String) {
+        _openWindows.value = _openWindows.value.map { win ->
+            if (win.id == sessionId) {
+                win.copy(
+                    virtualDisplayId = if (displayId > 0) displayId else win.virtualDisplayId,
+                    virtualDisplayStatus = status
+                )
+            } else {
+                win
+            }
+        }
+    }
+
+    /**
+     * Forwards touch events from the VirtualDisplay `TextureView` to the underlying virtual display ID.
+     * Uses reflection `MotionEvent.setDisplayId` + `InputManager.injectInputEvent` when permitted,
+     * and falls back to Shizuku `input -d <displayId> tap/swipe` on gesture completion.
+     */
+    fun forwardTouchToVirtualDisplay(
+        sessionId: String,
+        rawEvent: MotionEvent,
+        downX: Float,
+        downY: Float,
+        downTimeMs: Long
+    ) {
+        val holder = virtualDisplays[sessionId] ?: return
+        val displayId = holder.virtualDisplay.display?.displayId ?: return
+        if (displayId <= 0) return
+
+        // Try direct in-process InputManager injection with setDisplayId first
+        ensureHiddenApiExemption()
+        val injectedInProcess = runCatching {
+            val copy = MotionEvent.obtain(rawEvent)
+            copy.source = InputDevice.SOURCE_TOUCHSCREEN
+            val setDispMethod = MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+            setDispMethod.isAccessible = true
+            setDispMethod.invoke(copy, displayId)
+
+            val im = context.getSystemService(Context.INPUT_SERVICE) as InputManager
+            val injectMethod = InputManager::class.java.getMethod(
+                "injectInputEvent",
+                 android.view.InputEvent::class.java,
+                Int::class.javaPrimitiveType
+            )
+            injectMethod.isAccessible = true
+            val ok = injectMethod.invoke(im, copy, 0) as? Boolean ?: false
+            copy.recycle()
+            ok
+        }.getOrDefault(false)
+
+        if (!injectedInProcess &&
+            (rawEvent.actionMasked == MotionEvent.ACTION_UP) &&
+            backend.state.value == ShizukuConnectionState.READY_BOUND
+        ) {
+            val upX = rawEvent.x.coerceIn(0f, holder.widthPx.toFloat()).toInt()
+            val upY = rawEvent.y.coerceIn(0f, holder.heightPx.toFloat()).toInt()
+            val startX = downX.coerceIn(0f, holder.widthPx.toFloat()).toInt()
+            val startY = downY.coerceIn(0f, holder.heightPx.toFloat()).toInt()
+            val dist = hypot((upX - startX).toDouble(), (upY - startY).toDouble())
+            val elapsed = (SystemClock.uptimeMillis() - downTimeMs).coerceIn(40L, 800L)
+
+            controllerScope.launch {
+                if (dist < 16.0 && elapsed < 350L) {
+                    backend.runShell("input -d $displayId tap $upX $upY")
+                } else {
+                    backend.runShell("input -d $displayId swipe $startX $startY $upX $upY $elapsed")
+                }
+            }
+        }
+    }
+
+    fun sendKeyToVirtualDisplay(sessionId: String, keyCode: Int) {
+        val holder = virtualDisplays[sessionId] ?: return
+        val displayId = holder.virtualDisplay.display?.displayId ?: return
+        if (displayId <= 0 || backend.state.value != ShizukuConnectionState.READY_BOUND) return
+        controllerScope.launch {
+            backend.runShell("input -d $displayId keyevent $keyCode")
+        }
+    }
+
+    suspend fun bringExistingWindowToFront(session: FloatingWindowSession) {
+        val rect = Rect(
+            session.boundsLeft,
+            session.boundsTop,
+            session.boundsLeft + session.boundsWidth,
+            session.boundsTop + session.boundsHeight
+        )
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND && session.componentShortName.isNotBlank()) {
             backend.runShell("am start --windowingMode 5 -n ${session.componentShortName}")
+            findAndResizeTaskViaShizuku(session.packageName, rect)
             return
         }
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -528,6 +1047,7 @@ class FloatingWindowController(
             runCatching { am.moveTaskToFront(session.taskId, 0) }
         }
         val resolved = resolveLauncherActivity(session.packageName) ?: return
+        ensureHiddenApiExemption()
         runCatching {
             val intent = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_LAUNCHER)
@@ -537,15 +1057,9 @@ class FloatingWindowController(
             val options = ActivityOptions.makeBasic()
             runCatching {
                 val m = ActivityOptions::class.java.getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                m.isAccessible = true
                 m.invoke(options, 5)
-                options.setLaunchBounds(
-                    Rect(
-                        session.boundsLeft,
-                        session.boundsTop,
-                        session.boundsLeft + session.boundsWidth,
-                        session.boundsTop + session.boundsHeight
-                    )
-                )
+                options.setLaunchBounds(rect)
             }
             context.startActivity(intent, options.toBundle())
         }
@@ -574,17 +1088,18 @@ class FloatingWindowController(
 
     private fun parseSavedBoundsOrDefault(
         csv: String?,
-        activityInfo: ActivityInfo?
+        activityInfo: ActivityInfo?,
+        defaultPreset: SnapPreset = SnapPreset.STANDARD
     ): Pair<SnapPreset, Rect> {
         if (!csv.isNullOrBlank()) {
             val parts = csv.split(",")
             if (parts.size == 5) {
-                val preset = runCatching { SnapPreset.valueOf(parts[0]) }.getOrDefault(SnapPreset.STANDARD)
+                val preset = runCatching { SnapPreset.valueOf(parts[0]) }.getOrDefault(defaultPreset)
                 val l = parts[1].toIntOrNull()
                 val t = parts[2].toIntOrNull()
                 val r = parts[3].toIntOrNull()
                 val b = parts[4].toIntOrNull()
-                if (l != null && t != null && r != null && b != null && r > l + 120 && b > t + 100) {
+                if (l != null && t != null && r != null && b != null && r > l + 160 && b > t + 120) {
                     return preset to Rect(l, t, r, b)
                 }
             } else if (parts.size == 4) {
@@ -592,13 +1107,13 @@ class FloatingWindowController(
                 val t = parts[1].toIntOrNull()
                 val w = parts[2].toIntOrNull()
                 val h = parts[3].toIntOrNull()
-                if (l != null && t != null && w != null && h != null) {
-                    return SnapPreset.STANDARD to Rect(l, t, l + w, t + h)
+                if (l != null && t != null && w != null && h != null && w > 160 && h > 120) {
+                    return defaultPreset to Rect(l, t, l + w, t + h)
                 }
             }
         }
-        val defaultRect = computePresetBounds(SnapPreset.STANDARD, activityInfo)
-        return SnapPreset.STANDARD to defaultRect
+        val defaultRect = computePresetBounds(defaultPreset, activityInfo)
+        return defaultPreset to defaultRect
     }
 
     private suspend fun persistAppBounds(
@@ -624,7 +1139,8 @@ class FloatingWindowController(
     }
 
     /**
-     * Moves & resizes the AnyArena window chrome AND resizes the underlying freeform task via Shizuku (Addendum 7.5).
+     * Moves & resizes the floating window AND resizes either the underlying Taskbar Freeform task
+     * (via Shizuku `am task resize` / `ActivityOptions.setLaunchBounds`) or the `VirtualDisplay` surface.
      */
     suspend fun updateWindowBounds(
         packageName: String,
@@ -639,8 +1155,8 @@ class FloatingWindowController(
         val maxW = bounds.width().coerceAtLeast(640)
         val maxH = bounds.height().coerceAtLeast(360)
 
-        val clampedW = newWidth.coerceIn(220, maxW)
-        val clampedH = newHeight.coerceIn(150, maxH)
+        val clampedW = newWidth.coerceIn(240, maxW)
+        val clampedH = newHeight.coerceIn(160, maxH)
         val clampedL = newLeft.coerceIn(0, (maxW - clampedW).coerceAtLeast(0))
         val clampedT = newTop.coerceIn(0, (maxH - clampedH).coerceAtLeast(0))
         val rect = Rect(clampedL, clampedT, clampedL + clampedW, clampedT + clampedH)
@@ -664,7 +1180,9 @@ class FloatingWindowController(
 
         val session = targetSession
         if (session != null) {
-            if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            if (session.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY) {
+                resizeVirtualDisplaySurface(session.id, clampedW, (clampedH - 80).coerceAtLeast(140))
+            } else if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
                 val tId = if (session.taskId > 0) {
                     session.taskId
                 } else {
@@ -676,6 +1194,9 @@ class FloatingWindowController(
                             "cmd activity task resize $tId ${rect.left} ${rect.top} ${rect.right} ${rect.bottom}"
                     )
                 }
+            } else if (presetOverride != null) {
+                // Re-apply bounds via Taskbar ActivityOptions.setLaunchBounds when user chooses a size preset without Shizuku
+                bringExistingWindowToFront(session)
             }
             persistAppBounds(packageName, session.title, session.preset, rect)
         }
@@ -695,8 +1216,23 @@ class FloatingWindowController(
     }
 
     fun toggleMinimize(packageName: String) {
+        var restoredSession: FloatingWindowSession? = null
         _openWindows.value = _openWindows.value.map { win ->
-            if (win.packageName == packageName) win.copy(isMinimized = !win.isMinimized) else win
+            if (win.packageName == packageName) {
+                val nextMin = !win.isMinimized
+                val updated = win.copy(isMinimized = nextMin)
+                if (!nextMin) restoredSession = updated
+                updated
+            } else {
+                win
+            }
+        }
+        restoredSession?.let { session ->
+            if (session.windowMode == FloatingWindowMode.TASKBAR_FREEFORM) {
+                controllerScope.launch {
+                    bringExistingWindowToFront(session)
+                }
+            }
         }
     }
 
@@ -713,10 +1249,17 @@ class FloatingWindowController(
     }
 
     fun closeWindow(packageName: String) {
+        val toRemove = _openWindows.value.filter { it.packageName == packageName }
+        toRemove.forEach { win ->
+            releaseVirtualDisplayForSession(win.id)
+        }
         _openWindows.value = _openWindows.value.filterNot { it.packageName == packageName }
     }
 
     fun closeAllWindows() {
+        _openWindows.value.forEach { win ->
+            releaseVirtualDisplayForSession(win.id)
+        }
         _openWindows.value = emptyList()
     }
 }
@@ -875,8 +1418,15 @@ class ArenaService : Service() {
             while (isActive) {
                 val openWinPkgs = graph.windows.openWindows.value.map { it.packageName }.toSet()
                 graph.safetyNet.checkForegroundAndEnforceGracePeriod(openWinPkgs)
-                graph.sampler.sampleOnce()
-                delay(1_000L)
+                val needsLiveMetrics = graph.overlayController.hudVisible.value ||
+                    graph.overlayController.isPanelOpen.value
+                if (needsLiveMetrics) {
+                    graph.sampler.sampleOnce()
+                    val intervalSec = graph.overlayController.currentHudSampleIntervalSec().coerceIn(1, 2)
+                    delay(intervalSec * 1000L)
+                } else {
+                    delay(2_000L)
+                }
             }
         }
     }

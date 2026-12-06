@@ -23,6 +23,17 @@ private val Context.arenaDataStore by preferencesDataStore(name = "anyarena_pref
 enum class LibraryViewMode { CAROUSEL, GRID, LIST }
 enum class LibrarySortOrder { RECENT, PLAYTIME, AZ, MANUAL }
 
+enum class FloatingWindowMode(val title: String, val subtitle: String) {
+    TASKBAR_FREEFORM(
+        title = "Taskbar Style (Native Freeform)",
+        subtitle = "Launches apps as native Android Freeform windows (farmerbb/Taskbar style) with an optional slim top control pill."
+    ),
+    VIRTUAL_DISPLAY(
+        title = "Virtual Display (Overlay Container)",
+        subtitle = "Projects the app onto an in-game Android VirtualDisplay surface inside a movable, resizable AnyArena overlay window."
+    )
+}
+
 data class ArenaAppSettings(
     val themeMode: ArenaThemeMode = ArenaThemeMode.DARK,
     val accentSource: ArenaAccentSource = ArenaAccentSource.AMBIENT_COVER,
@@ -42,6 +53,10 @@ data class ArenaAppSettings(
     val hudCompactLine: Boolean = true,
     val hudOpacity: Float = 0.88f,
     val hudSampleIntervalSec: Int = 1,
+    val floatingWindowMode: FloatingWindowMode = FloatingWindowMode.TASKBAR_FREEFORM,
+    val defaultWindowPresetName: String = "STANDARD",
+    val showTaskbarControlPill: Boolean = true,
+    val taskbarFreeformHackEnabled: Boolean = true,
     val maxFloatingWindows: Int = 3,
     val closeWindowsOnSessionEnd: Boolean = false,
     val captureFolderUri: String = "/sdcard/Pictures/AnyArena",
@@ -93,6 +108,10 @@ class ArenaPreferences(private val context: Context) {
         val HUD_COMPACT = booleanPreferencesKey("hud_compact")
         val HUD_OPACITY = floatPreferencesKey("hud_opacity")
         val HUD_INTERVAL = intPreferencesKey("hud_interval")
+        val FLOATING_WINDOW_MODE = stringPreferencesKey("floating_window_mode")
+        val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset")
+        val SHOW_TASKBAR_PILL = booleanPreferencesKey("show_taskbar_pill")
+        val TASKBAR_FREEFORM_HACK = booleanPreferencesKey("taskbar_freeform_hack")
         val MAX_WINDOWS = intPreferencesKey("max_windows")
         val CLOSE_WIN_ON_END = booleanPreferencesKey("close_win_on_end")
         val CAPTURE_FOLDER = stringPreferencesKey("capture_folder")
@@ -137,6 +156,12 @@ class ArenaPreferences(private val context: Context) {
             hudCompactLine = prefs[Keys.HUD_COMPACT] ?: true,
             hudOpacity = prefs[Keys.HUD_OPACITY] ?: 0.88f,
             hudSampleIntervalSec = prefs[Keys.HUD_INTERVAL] ?: 1,
+            floatingWindowMode = runCatching {
+                FloatingWindowMode.valueOf(prefs[Keys.FLOATING_WINDOW_MODE] ?: "TASKBAR_FREEFORM")
+            }.getOrDefault(FloatingWindowMode.TASKBAR_FREEFORM),
+            defaultWindowPresetName = prefs[Keys.DEFAULT_WINDOW_PRESET] ?: "STANDARD",
+            showTaskbarControlPill = prefs[Keys.SHOW_TASKBAR_PILL] ?: true,
+            taskbarFreeformHackEnabled = prefs[Keys.TASKBAR_FREEFORM_HACK] ?: true,
             maxFloatingWindows = prefs[Keys.MAX_WINDOWS] ?: 3,
             closeWindowsOnSessionEnd = prefs[Keys.CLOSE_WIN_ON_END] ?: false,
             captureFolderUri = prefs[Keys.CAPTURE_FOLDER] ?: "/sdcard/Pictures/AnyArena",
@@ -219,6 +244,10 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.HUD_COMPACT] = updated.hudCompactLine
             prefs[Keys.HUD_OPACITY] = updated.hudOpacity
             prefs[Keys.HUD_INTERVAL] = updated.hudSampleIntervalSec
+            prefs[Keys.FLOATING_WINDOW_MODE] = updated.floatingWindowMode.name
+            prefs[Keys.DEFAULT_WINDOW_PRESET] = updated.defaultWindowPresetName
+            prefs[Keys.SHOW_TASKBAR_PILL] = updated.showTaskbarControlPill
+            prefs[Keys.TASKBAR_FREEFORM_HACK] = updated.taskbarFreeformHackEnabled
             prefs[Keys.MAX_WINDOWS] = updated.maxFloatingWindows
             prefs[Keys.CLOSE_WIN_ON_END] = updated.closeWindowsOnSessionEnd
             prefs[Keys.CAPTURE_FOLDER] = updated.captureFolderUri

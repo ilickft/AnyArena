@@ -50,6 +50,28 @@ class HardwareMetricsSampler(
     private val _metrics = MutableStateFlow(LiveHardwareMetrics())
     val metrics: StateFlow<LiveHardwareMetrics> = _metrics.asStateFlow()
 
+    private val activityManager by lazy { context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager }
+    private val batteryManager by lazy { context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager }
+    private val wifiManager by lazy { context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager }
+    private val batteryFilter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+    private val reusableMemInfo = ActivityManager.MemoryInfo()
+
+    // Cached static/slow-changing values to keep CPU & I/O overhead near zero
+    private val cachedCoreMaxFreq = LongArray(8) { -1L }
+    private val cachedCoreCurFiles = Array(8) { core -> File("/sys/devices/system/cpu/cpu$core/cpufreq/scaling_cur_freq") }
+    private val cachedCoreMaxFiles = Array(8) { core -> File("/sys/devices/system/cpu/cpu$core/cpufreq/scaling_max_freq") }
+    private var directCpuSysfsChecked = false
+    private var directCpuSysfsReadable = false
+
+    private val kgslGpuFile = File("/sys/class/kgsl/kgsl-3d0/gpubusy")
+    private val genericGpuFile = File("/sys/kernel/gpu/gpu_busy")
+    private var directGpuSysfsChecked = false
+    private var directGpuSysfsReadable = false
+
+    private var lastStorageSampleMs = 0L
+    private var cachedStoragePct = 0
+    private var cachedStorageFreeGb = 0f
+
     @Volatile
     private var measuredFps: Int? = null
     private var frameCount = 0
@@ -73,6 +95,10 @@ class HardwareMetricsSampler(
         }
     }
 
+    /**
+     * Attached ONLY when the in-game Live Stats HUD overlay window is actively visible on screen.
+     * Never runs in the background or when HUD is off.
+     */
     fun startFpsCounter() {
         if (!choreographerAttached) {
             choreographerAttached = true
@@ -83,65 +109,70 @@ class HardwareMetricsSampler(
     }
 
     fun stopFpsCounter() {
-        choreographerAttached = false
-        runCatching { Choreographer.getInstance().removeFrameCallback(frameCallback) }
+        if (choreographerAttached) {
+            choreographerAttached = false
+            measuredFps = null
+            runCatching { Choreographer.getInstance().removeFrameCallback(frameCallback) }
+        }
     }
 
     suspend fun sampleOnce() = withContext(Dispatchers.IO) {
-        // 1. RAM via ActivityManager.MemoryInfo
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val memInfo = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(memInfo)
-        val totalMb = (memInfo.totalMem / (1024 * 1024)).coerceAtLeast(1)
-        val availMb = memInfo.availMem / (1024 * 1024)
+        val nowMs = SystemClock.elapsedRealtime()
+
+        // 1. RAM via cached ActivityManager & reusable MemoryInfo
+        activityManager.getMemoryInfo(reusableMemInfo)
+        val totalMb = (reusableMemInfo.totalMem / (1024 * 1024)).coerceAtLeast(1)
+        val availMb = reusableMemInfo.availMem / (1024 * 1024)
         val usedMb = (totalMb - availMb).coerceAtLeast(0)
         val ramPct = ((usedMb * 100) / totalMb).toInt().coerceIn(0, 100)
 
-        // 2. Storage via StatFs
-        val statFs = StatFs(Environment.getDataDirectory().path)
-        val totalBytes = statFs.totalBytes.coerceAtLeast(1L)
-        val freeBytes = statFs.availableBytes
-        val usedBytes = totalBytes - freeBytes
-        val storagePct = ((usedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-        val freeGb = freeBytes.toFloat() / (1024f * 1024f * 1024f)
+        // 2. Storage via StatFs (cached for 30s to avoid redundant filesystem stat calls)
+        if (nowMs - lastStorageSampleMs >= 30_000L || lastStorageSampleMs == 0L) {
+            runCatching {
+                val statFs = StatFs(Environment.getDataDirectory().path)
+                val totalBytes = statFs.totalBytes.coerceAtLeast(1L)
+                val freeBytes = statFs.availableBytes
+                val usedBytes = totalBytes - freeBytes
+                cachedStoragePct = ((usedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                cachedStorageFreeGb = freeBytes.toFloat() / (1024f * 1024f * 1024f)
+                lastStorageSampleMs = nowMs
+            }
+        }
 
-        // 3. Battery & Temperature via Sticky Broadcast + BatteryManager
-        val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        // 3. Battery & Temperature via Sticky Broadcast + cached BatteryManager
+        val batteryIntent = context.registerReceiver(null, batteryFilter)
         val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 0
         val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
         val tempCelsius = if (tempTenths > 0) tempTenths / 10f else null
 
-        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        val chargeTimeRemainingMs = runCatching { bm.computeChargeTimeRemaining() }.getOrDefault(-1L)
         val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-        val batteryTimeText = when {
-            isCharging && chargeTimeRemainingMs > 0 -> {
+        val batteryTimeText = if (isCharging) {
+            val chargeTimeRemainingMs = runCatching { batteryManager.computeChargeTimeRemaining() }.getOrDefault(-1L)
+            if (chargeTimeRemainingMs > 0) {
                 val mins = (chargeTimeRemainingMs / 60000L).toInt()
                 "+${mins / 60}h ${mins % 60}m"
+            } else {
+                "${batteryPct}% CHG"
             }
-            isCharging -> "${batteryPct}% CHG"
-            else -> {
-                // Estimate remaining hours from current drain or show clean battery %
-                val currentNowUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
-                val chargeCounterUah = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
-                if (currentNowUa < -50_000 && chargeCounterUah > 0) {
-                    val hoursFloat = chargeCounterUah.toFloat() / kotlin.math.abs(currentNowUa.toFloat())
-                    val totalMins = (hoursFloat * 60f).toInt().coerceIn(1, 2400)
-                    "${totalMins / 60}h ${totalMins % 60}m"
-                } else {
-                    "${batteryPct}%"
-                }
+        } else {
+            val currentNowUa = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+            val chargeCounterUah = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+            if (currentNowUa < -50_000 && chargeCounterUah > 0) {
+                val hoursFloat = chargeCounterUah.toFloat() / kotlin.math.abs(currentNowUa.toFloat())
+                val totalMins = (hoursFloat * 60f).toInt().coerceIn(1, 2400)
+                "${totalMins / 60}h ${totalMins % 60}m"
+            } else {
+                "${batteryPct}%"
             }
         }
 
-        // 4. Wi-Fi RSSI via WifiManager
-        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        // 4. Wi-Fi RSSI via cached WifiManager
         val rssi = runCatching {
             @Suppress("DEPRECATION")
-            val info = wm.connectionInfo
+            val info = wifiManager.connectionInfo
             if (info != null && info.networkId != -1 && info.rssi > -127) info.rssi else null
         }.getOrNull()
         val bars = if (rssi != null) {
@@ -153,11 +184,11 @@ class HardwareMetricsSampler(
             }
         } else 0
 
-        // 5. CPU % via scaling_cur_freq / scaling_max_freq across cores (no fake numbers)
-        val (cpuPct, cpuWhy) = sampleCpuLoad()
+        // 5. CPU % via cached sysfs nodes (zero shell spawn per core)
+        val (cpuPct, cpuWhy) = sampleCpuLoadFast()
 
-        // 6. GPU % via hardware sysfs nodes (no fake numbers)
-        val (gpuPct, gpuWhy) = sampleGpuLoad()
+        // 6. GPU % via cached sysfs nodes (zero shell spawn per tick)
+        val (gpuPct, gpuWhy) = sampleGpuLoadFast()
 
         _metrics.value = _metrics.value.copy(
             cpuPercent = cpuPct,
@@ -167,8 +198,8 @@ class HardwareMetricsSampler(
             ramPercent = ramPct,
             ramUsedMb = usedMb,
             ramTotalMb = totalMb,
-            storagePercentUsed = storagePct,
-            storageFreeGb = freeGb,
+            storagePercentUsed = cachedStoragePct,
+            storageFreeGb = cachedStorageFreeGb,
             temperatureCelsius = tempCelsius,
             batteryPercent = batteryPct,
             batteryTimeLeftText = batteryTimeText,
@@ -178,16 +209,26 @@ class HardwareMetricsSampler(
         )
     }
 
-    private suspend fun sampleCpuLoad(): Pair<Int?, String?> {
+    private fun sampleCpuLoadFast(): Pair<Int?, String?> {
+        if (!directCpuSysfsChecked) {
+            directCpuSysfsChecked = true
+            directCpuSysfsReadable = cachedCoreCurFiles[0].exists() && cachedCoreCurFiles[0].canRead()
+        }
+        if (!directCpuSysfsReadable) {
+            return null to "cpufreq restricted by SELinux"
+        }
+
         var sumRatio = 0f
         var validCores = 0
         for (core in 0..7) {
-            val base = "/sys/devices/system/cpu/cpu$core/cpufreq"
-            val curStr = readLineFastOrPrivileged("$base/scaling_cur_freq")
-            val maxStr = readLineFastOrPrivileged("$base/scaling_max_freq")
-            val cur = curStr.trim().toLongOrNull()
-            val max = maxStr.trim().toLongOrNull()
-            if (cur != null && max != null && max > 0) {
+            val curFile = cachedCoreCurFiles[core]
+            val cur = readFirstLongDirect(curFile) ?: continue
+            var max = cachedCoreMaxFreq[core]
+            if (max <= 0L) {
+                max = readFirstLongDirect(cachedCoreMaxFiles[core]) ?: -1L
+                cachedCoreMaxFreq[core] = max
+            }
+            if (max > 0L) {
                 sumRatio += (cur.toFloat() / max.toFloat()).coerceIn(0f, 1f)
                 validCores++
             }
@@ -196,39 +237,47 @@ class HardwareMetricsSampler(
             val avg = ((sumRatio / validCores) * 100f).toInt().coerceIn(1, 100)
             return avg to null
         }
-        return null to "cpufreq restricted by SELinux (start Shizuku)"
+        return null to "cpufreq unavailable"
     }
 
-    private suspend fun sampleGpuLoad(): Pair<Int?, String?> {
-        val kgsl = readLineFastOrPrivileged("/sys/class/kgsl/kgsl-3d0/gpubusy")
-        if (kgsl.isNotBlank()) {
-            val parts = kgsl.trim().split(Regex("\\s+"))
-            if (parts.size >= 2) {
-                val busy = parts[0].toLongOrNull() ?: 0L
-                val total = parts[1].toLongOrNull() ?: 0L
-                if (total > 0L) {
-                    return ((busy * 100L) / total).toInt().coerceIn(0, 100) to null
+    private fun sampleGpuLoadFast(): Pair<Int?, String?> {
+        if (!directGpuSysfsChecked) {
+            directGpuSysfsChecked = true
+            directGpuSysfsReadable = (kgslGpuFile.exists() && kgslGpuFile.canRead()) ||
+                (genericGpuFile.exists() && genericGpuFile.canRead())
+        }
+        if (!directGpuSysfsReadable) {
+            return null to "GPU load node unavailable on this SoC"
+        }
+
+        if (kgslGpuFile.canRead()) {
+            val kgsl = runCatching { kgslGpuFile.useLines { it.firstOrNull() ?: "" } }.getOrDefault("")
+            if (kgsl.isNotBlank()) {
+                val parts = kgsl.trim().split(Regex("\\s+"))
+                if (parts.size >= 2) {
+                    val busy = parts[0].toLongOrNull() ?: 0L
+                    val total = parts[1].toLongOrNull() ?: 0L
+                    if (total > 0L) {
+                        return ((busy * 100L) / total).toInt().coerceIn(0, 100) to null
+                    }
                 }
             }
         }
-        val genericGpu = readLineFastOrPrivileged("/sys/kernel/gpu/gpu_busy")
-        if (genericGpu.isNotBlank()) {
-            val num = genericGpu.replace("%", "").trim().toIntOrNull()
-            if (num != null) return num.coerceIn(0, 100) to null
+        if (genericGpuFile.canRead()) {
+            val genericGpu = runCatching { genericGpuFile.useLines { it.firstOrNull() ?: "" } }.getOrDefault("")
+            if (genericGpu.isNotBlank()) {
+                val num = genericGpu.replace("%", "").trim().toIntOrNull()
+                if (num != null) return num.coerceIn(0, 100) to null
+            }
         }
         return null to "GPU load node unavailable on this SoC"
     }
 
-    private suspend fun readLineFastOrPrivileged(path: String): String {
-        val file = File(path)
-        if (file.exists() && file.canRead()) {
-            val direct = runCatching { file.useLines { it.firstOrNull() ?: "" } }.getOrDefault("")
-            if (direct.isNotBlank()) return direct
-        }
-        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
-            return backend.readPrivilegedLine(path)
-        }
-        return ""
+    private fun readFirstLongDirect(file: File): Long? {
+        if (!file.canRead()) return null
+        return runCatching {
+            file.useLines { lines -> lines.firstOrNull()?.trim()?.toLongOrNull() }
+        }.getOrNull()
     }
 
     /**

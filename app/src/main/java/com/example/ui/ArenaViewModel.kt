@@ -83,19 +83,20 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
 
     val settings: StateFlow<ArenaAppSettings> = preferences.settingsFlow.stateIn(
         viewModelScope,
-        SharingStarted.Eagerly,
+        SharingStarted.WhileSubscribed(5_000),
         ArenaAppSettings()
     )
 
     val snapshot: StateFlow<SystemRestoreSnapshot> = preferences.snapshotFlow.stateIn(
         viewModelScope,
-        SharingStarted.Eagerly,
+        SharingStarted.WhileSubscribed(5_000),
         SystemRestoreSnapshot()
     )
 
     val shizukuState: StateFlow<ShizukuConnectionState> = backend.state
     val permissions: StateFlow<List<PermissionItemStatus>> = bootstrap.permissions
     val bootstrapSteps: StateFlow<List<BootstrapProgressStep>> = bootstrap.bootstrapSteps
+    val bootVerificationStatusText: StateFlow<String> = bootstrap.bootVerificationStatusText
     val capabilities: StateFlow<Map<FeatureKey, FeatureCapability>> = bootstrap.capabilities
     val metrics: StateFlow<LiveHardwareMetrics> = sampler.metrics
     val openWindows: StateFlow<List<FloatingWindowSession>> = windows.openWindows
@@ -147,6 +148,8 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
     val backupJsonString: StateFlow<String> = _backupJsonString.asStateFlow()
 
     private var stopwatchJob: Job? = null
+    private var bootVerificationJob: Job? = null
+    private var foregroundTelemetryJob: Job? = null
 
     val visibleGames: StateFlow<List<GameEntity>> = combine(
         dao.observeVisibleGames(),
@@ -158,55 +161,85 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
             LibrarySortOrder.AZ -> list.sortedBy { it.title.lowercase() }
             LibrarySortOrder.MANUAL -> list.sortedBy { it.manualOrder }
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val allGames: StateFlow<List<GameEntity>> = dao.observeAllGames()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val allProfiles: StateFlow<Map<String, ProfileEntity>> = dao.observeAllProfiles()
         .combine(settings) { list, _ -> list.associateBy { it.packageName } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val recentSessions: StateFlow<List<SessionEntity>> = dao.observeRecentSessions()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _currentNoteText = MutableStateFlow("")
     val currentNoteText: StateFlow<String> = _currentNoteText.asStateFlow()
 
     init {
-        sampler.startFpsCounter()
         graph.overlayController.ensureObservingSession()
-        // Run library scan, global profile seed, stale display reset, and telemetry loop in parallel
-        viewModelScope.launch {
+        // Immediately start background permission verification during boot animation
+        startBootPermissionVerification()
+        viewModelScope.launch(Dispatchers.IO) {
             ensureGlobalProfileExists()
             safetyNet.resetStaleDisplayOverridesOnStartup()
             scanInstalledPackages()
-            bootstrap.checkAllPermissionsNow()
-            bootstrap.probeDeviceCapabilities()
             dao.observeNote("__GLOBAL__").collect { entity ->
                 _currentNoteText.value = entity?.content ?: ""
-            }
-        }
-        viewModelScope.launch {
-            while (isActive) {
-                sampler.sampleOnce()
-                val intervalSec = settings.value.hudSampleIntervalSec.coerceIn(1, 2)
-                delay(intervalSec * 1000L)
             }
         }
     }
 
     override fun onCleared() {
+        foregroundTelemetryJob?.cancel()
         sampler.stopFpsCounter()
         super.onCleared()
     }
 
+    /**
+     * Called on every fresh launch of MainActivity (`savedInstanceState == null`) so the boot animation
+     * plays while all permissions are verified in the background, then routes to Permissions Page
+     * if any permission is not granted.
+     */
+    fun onAppLaunched() {
+        _rootScreen.value = ArenaRootScreen.INTRO_ANIMATION
+        startBootPermissionVerification()
+    }
+
+    private fun startBootPermissionVerification() {
+        if (bootVerificationJob?.isActive == true) return
+        bootVerificationJob = viewModelScope.launch(Dispatchers.IO) {
+            bootstrap.verifyAllPermissionsDuringBoot()
+        }
+    }
+
     fun onMainActivityResumed() {
         safetyNet.setAnyArenaInForeground(true)
+        syncForegroundTelemetryLoop()
     }
 
     fun onMainActivityPaused() {
         safetyNet.setAnyArenaInForeground(false)
+        foregroundTelemetryJob?.cancel()
+        foregroundTelemetryJob = null
+    }
+
+    private fun syncForegroundTelemetryLoop() {
+        val shouldSample = safetyNet.isAnyArenaInForeground.value &&
+            (_rootScreen.value == ArenaRootScreen.HOME)
+        if (shouldSample) {
+            if (foregroundTelemetryJob?.isActive != true) {
+                foregroundTelemetryJob = viewModelScope.launch(Dispatchers.IO) {
+                    while (isActive && safetyNet.isAnyArenaInForeground.value && _rootScreen.value == ArenaRootScreen.HOME) {
+                        sampler.sampleOnce()
+                        delay(3_000L)
+                    }
+                }
+            }
+        } else {
+            foregroundTelemetryJob?.cancel()
+            foregroundTelemetryJob = null
+        }
     }
 
     private suspend fun ensureGlobalProfileExists() {
@@ -271,49 +304,37 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Startup PermissionBootstrap router (Part 1.2):
-     * Decides route right after cold-start launch animation finishes.
+     * Startup PermissionBootstrap router:
+     * Waits for the background permission verification that ran during the boot animation,
+     * then checks if any permission is NOT granted:
+     * - If all permissions are granted -> go directly to Home.
+     * - If any permission is NOT granted -> show the Permissions Page listing the ungranted permission(s).
      */
     fun onIntroAnimationComplete() {
         viewModelScope.launch {
+            bootVerificationJob?.join()
             backend.refreshState()
-            // Fast path: if all permissions are already granted and verified, go straight to Home (<300ms)
-            if (bootstrap.isFastPathAllGranted()) {
-                _rootScreen.value = ArenaRootScreen.HOME
-                return@launch
+
+            if (backend.state.value == ShizukuConnectionState.RUNNING_PERMISSION_NEEDED) {
+                backend.requestPermission(1001)
+                delay(400L)
+                if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                    withContext(Dispatchers.IO) {
+                        bootstrap.verifyAllPermissionsDuringBoot()
+                    }
+                }
             }
 
-            when (backend.state.value) {
-                ShizukuConnectionState.READY_BOUND -> {
-                    _rootScreen.value = ArenaRootScreen.PERMISSION_BOOTSTRAP_LOADING
-                    val allPassed = bootstrap.runAutoGrantWithShizuku()
-                    _rootScreen.value = if (allPassed) {
-                        ArenaRootScreen.HOME
-                    } else {
-                        ArenaRootScreen.PERMISSIONS_PAGE
-                    }
-                }
-                ShizukuConnectionState.RUNNING_PERMISSION_NEEDED -> {
-                    backend.requestPermission(1001)
-                    // Wait briefly for user response; if not yet granted, show Permissions Page
-                    delay(450L)
-                    if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
-                        _rootScreen.value = ArenaRootScreen.PERMISSION_BOOTSTRAP_LOADING
-                        val ok = bootstrap.runAutoGrantWithShizuku()
-                        _rootScreen.value = if (ok) ArenaRootScreen.HOME else ArenaRootScreen.PERMISSIONS_PAGE
-                    } else {
-                        _rootScreen.value = ArenaRootScreen.PERMISSIONS_PAGE
-                    }
-                }
-                ShizukuConnectionState.NOT_INSTALLED,
-                ShizukuConnectionState.INSTALLED_NOT_RUNNING -> {
-                    if (settings.value.permissionOnboardingCompleted && bootstrap.areRequiredPermissionsGranted()) {
-                        _rootScreen.value = ArenaRootScreen.HOME
-                    } else {
-                        _rootScreen.value = ArenaRootScreen.PERMISSIONS_PAGE
-                    }
-                }
+            val missingPermissions = withContext(Dispatchers.IO) {
+                bootstrap.getMissingPermissions()
             }
+
+            _rootScreen.value = if (missingPermissions.isEmpty()) {
+                ArenaRootScreen.HOME
+            } else {
+                ArenaRootScreen.PERMISSIONS_PAGE
+            }
+            syncForegroundTelemetryLoop()
         }
     }
 
@@ -326,8 +347,16 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
                 _rootScreen.value = ArenaRootScreen.PERMISSION_BOOTSTRAP_LOADING
-                val ok = bootstrap.runAutoGrantWithShizuku()
-                _rootScreen.value = if (ok) ArenaRootScreen.HOME else ArenaRootScreen.PERMISSIONS_PAGE
+                val ok = withContext(Dispatchers.IO) {
+                    bootstrap.runAutoGrantWithShizuku()
+                }
+                val stillMissing = bootstrap.getMissingPermissions()
+                _rootScreen.value = if (ok && stillMissing.isEmpty()) {
+                    ArenaRootScreen.HOME
+                } else {
+                    ArenaRootScreen.PERMISSIONS_PAGE
+                }
+                syncForegroundTelemetryLoop()
             } else {
                 showBanner("Start Shizuku via Wireless Debugging first")
             }
@@ -335,7 +364,7 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPermissionsAndCapabilities() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             backend.refreshState()
             bootstrap.checkAllPermissionsNow()
             bootstrap.probeDeviceCapabilities()
@@ -346,17 +375,20 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferences.updateSettings { it.copy(permissionOnboardingCompleted = true) }
             _rootScreen.value = ArenaRootScreen.HOME
+            syncForegroundTelemetryLoop()
         }
     }
 
     fun openPermissionsPage() {
         refreshPermissionsAndCapabilities()
         _rootScreen.value = ArenaRootScreen.PERMISSIONS_PAGE
+        syncForegroundTelemetryLoop()
     }
 
     fun openSettings(subPage: SettingsSubPage = SettingsSubPage.ROOT) {
         _settingsSubPage.value = subPage
         _rootScreen.value = ArenaRootScreen.SETTINGS
+        syncForegroundTelemetryLoop()
     }
 
     fun navigateBackFromSettings() {
@@ -364,6 +396,7 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
             _settingsSubPage.value = SettingsSubPage.ROOT
         } else {
             _rootScreen.value = ArenaRootScreen.HOME
+            syncForegroundTelemetryLoop()
         }
     }
 
@@ -644,13 +677,17 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val activePkg = safetyNet.activeSessionPackage.value
             val activeProf = if (activePkg != null) getEffectiveProfileFor(activePkg) else getEffectiveProfileFor("__GLOBAL__")
+            val cfg = settings.value
             val msg = windows.launchFloatingApp(
                 packageName = packageName,
                 title = title,
-                maxWindows = settings.value.maxFloatingWindows,
+                maxWindows = cfg.maxFloatingWindows,
                 openNewWindow = openNewWindow,
                 allowFloatingForCurrentGame = activeProf.allowFloatingWindows,
-                reduceMotion = settings.value.motionSpeed == com.example.ui.theme.ArenaMotionSpeed.OFF
+                reduceMotion = cfg.motionSpeed == com.example.ui.theme.ArenaMotionSpeed.OFF,
+                preferredMode = cfg.floatingWindowMode,
+                defaultPresetName = cfg.defaultWindowPresetName,
+                useTaskbarTrampolineHack = cfg.taskbarFreeformHackEnabled
             )
             showBanner(msg)
         }
