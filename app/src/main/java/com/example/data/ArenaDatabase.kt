@@ -97,7 +97,7 @@ interface ArenaDao {
     @Query("SELECT * FROM games WHERE isHidden = 0 ORDER BY manualOrder ASC, title ASC")
     fun observeVisibleGames(): Flow<List<GameEntity>>
 
-    @Query("SELECT * FROM games WHERE isPinnedWindow = 1 ORDER BY title ASC")
+    @Query("SELECT * FROM games WHERE isPinnedWindow = 1 ORDER BY manualOrder ASC, title ASC")
     fun observePinnedWindowApps(): Flow<List<GameEntity>>
 
     @Query("SELECT * FROM games ORDER BY title ASC")

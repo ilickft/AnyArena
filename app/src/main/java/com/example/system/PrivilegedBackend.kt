@@ -167,11 +167,10 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
                 return
             }
             if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                if (userService != null) {
-                    _state.value = ShizukuConnectionState.READY_BOUND
-                } else {
+                if (userService == null) {
                     bindUserService()
                 }
+                _state.value = ShizukuConnectionState.READY_BOUND
             } else {
                 _state.value = ShizukuConnectionState.RUNNING_PERMISSION_NEEDED
             }
@@ -214,12 +213,25 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
     }
 
     override suspend fun runShell(command: String): ShellCommandResult = withContext(Dispatchers.IO) {
-        val svc = userService
+        var svc = userService
+        if (svc == null) {
+            runCatching {
+                if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                    withContext(Dispatchers.Main) { bindUserService() }
+                    var attempts = 0
+                    while (userService == null && attempts < 28) {
+                        kotlinx.coroutines.delay(50L)
+                        attempts++
+                    }
+                    svc = userService
+                }
+            }
+        }
         if (svc == null) {
             return@withContext ShellCommandResult(-1, "Shizuku UserService not bound")
         }
         try {
-            val raw = svc.executeCommand(command)
+            val raw = svc!!.executeCommand(command)
             val firstNewline = raw.indexOf('\n')
             if (raw.startsWith("EXIT:") && firstNewline > 5) {
                 val code = raw.substring(5, firstNewline).toIntOrNull() ?: -1

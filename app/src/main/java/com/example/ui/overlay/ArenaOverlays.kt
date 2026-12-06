@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.ScreenLockLandscape
 import androidx.compose.material.icons.filled.Search
@@ -197,6 +200,7 @@ fun GameAssistantSidebarOverlayWindow(
     onBrightnessChanged: (Int, Boolean) -> Unit,
     onUpdateProfile: (ProfileEntity) -> Unit,
     onLaunchFloatingWindow: (String, String, Boolean) -> Unit,
+    onTogglePinnedWindowApp: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onAddCurrentAppToLibrary: () -> Unit,
     onProbeNetworkAndToggleLowLatency: () -> Unit,
     onToggleHud: () -> Unit,
@@ -217,6 +221,7 @@ fun GameAssistantSidebarOverlayWindow(
 
     var selectedTab by remember { mutableStateOf(SidebarAssistantTab.TOOLS) }
     var showWindowsLauncherTray by remember { mutableStateOf(false) }
+    var showManageWindowApps by remember { mutableStateOf(false) }
     var windowsSearchQuery by remember { mutableStateOf("") }
 
     var brightnessVal by remember(initialBrightness) { mutableFloatStateOf(initialBrightness.toFloat()) }
@@ -234,6 +239,8 @@ fun GameAssistantSidebarOverlayWindow(
                 )
             }
         } else {
+            showManageWindowApps = false
+            showWindowsLauncherTray = false
             if (motion.reduceMotion) {
                 slideFraction.animateTo(1f, tween(140))
             } else {
@@ -255,8 +262,8 @@ fun GameAssistantSidebarOverlayWindow(
     var perfAnchorTopPx by remember { mutableIntStateOf(120) }
     var pendingPerfAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    LaunchedEffect(activePerfDropdown, isOpen, selectedTab) {
-        if (!isOpen || selectedTab != SidebarAssistantTab.PERFORMANCE) {
+    LaunchedEffect(activePerfDropdown, isOpen, selectedTab, showManageWindowApps) {
+        if (!isOpen || selectedTab != SidebarAssistantTab.PERFORMANCE || showManageWindowApps) {
             activePerfDropdown = null
         }
         if (activePerfDropdown != null) {
@@ -357,18 +364,33 @@ fun GameAssistantSidebarOverlayWindow(
             val railComposable: @Composable () -> Unit = {
                 SidebarVerticalRail(
                     selectedTab = selectedTab,
+                    isManageAppsMode = showManageWindowApps,
                     onSelectTab = { tab ->
+                        showManageWindowApps = false
                         showWindowsLauncherTray = false
                         activePerfDropdown = null
                         selectedTab = tab
                     },
                     pinnedApps = pinnedWindowApps,
-                    helperFallbackApps = helperAppCandidates.take(4),
+                    helperFallbackApps = helperAppCandidates.filter { !it.isGameCategory }.ifEmpty { helperAppCandidates }.take(4),
                     onTapPinnedApp = { pkg, title ->
-                        onLaunchFloatingWindow(pkg, title, false)
+                        if (showManageWindowApps) {
+                            onTogglePinnedWindowApp(pkg, title, false)
+                        } else {
+                            onLaunchFloatingWindow(pkg, title, false)
+                        }
                     },
                     onLongPressPinnedApp = { pkg, title ->
-                        onLaunchFloatingWindow(pkg, title, true)
+                        if (!showManageWindowApps) {
+                            onLaunchFloatingWindow(pkg, title, true)
+                        }
+                    },
+                    onRemovePinnedApp = { pkg, title ->
+                        onTogglePinnedWindowApp(pkg, title, false)
+                    },
+                    onOpenManageApps = {
+                        activePerfDropdown = null
+                        showManageWindowApps = !showManageWindowApps
                     }
                 )
             }
@@ -382,174 +404,184 @@ fun GameAssistantSidebarOverlayWindow(
                     shape = ArenaTheme.shapes.sheetShape,
                     softShadowElevation = 16.dp
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(dimens.md),
-                        verticalArrangement = Arrangement.spacedBy(dimens.sm)
-                    ) {
-                        // 1. TOP STATS ROW: 3 columns, label small and value large (Addendum 6.3b)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(ArenaTheme.shapes.cardShape)
-                                .background(colors.surface)
-                                .padding(vertical = dimens.sm, horizontal = dimens.xs),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AssistantTopStatColumn(
-                                label = "Network latency",
-                                value = metrics.latencyMs?.let { "$it ms" } ?: "—",
-                                modifier = Modifier.weight(1f)
-                            )
-                            AssistantTopStatColumn(
-                                label = "Frame rate",
-                                value = metrics.fps?.let { "$it fps" } ?: "—",
-                                modifier = Modifier.weight(1f)
-                            )
-                            AssistantTopStatColumn(
-                                label = "Temperature",
-                                value = metrics.temperatureCelsius?.let {
-                                    String.format(Locale.US, "%.1f °C", it)
-                                } ?: "—",
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-
-                        // 2. FULL-WIDTH BRIGHTNESS SLIDER WITH LOCK ICON ON THUMB (Addendum 6.3b)
-                        BrightnessSliderWithLockThumb(
-                            brightness0to255 = brightnessVal,
-                            brightnessLocked = activeProfile.brightnessLock,
-                            onBrightnessChange = { newVal ->
-                                brightnessVal = newVal
-                                onBrightnessChanged(newVal.roundToInt(), activeProfile.brightnessLock)
-                            },
-                            onToggleBrightnessLock = {
-                                val nextLock = !activeProfile.brightnessLock
-                                onUpdateProfile(activeProfile.copy(brightnessLock = nextLock))
-                                onBrightnessChanged(brightnessVal.roundToInt(), nextLock)
-                            }
+                    if (showManageWindowApps) {
+                        SidebarManageFloatingAppsPanel(
+                            pinnedApps = pinnedWindowApps,
+                            allInstalledApps = helperAppCandidates,
+                            onToggleAppPinned = onTogglePinnedWindowApp,
+                            onDone = { showManageWindowApps = false }
                         )
-
-                        GlassDivider()
-
-                        // 3. TAB CONTENT AREA (Fixed size, internal scroll if needed)
-                        Box(
+                    } else {
+                        Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
+                                .fillMaxSize()
+                                .padding(dimens.md),
+                            verticalArrangement = Arrangement.spacedBy(dimens.sm)
                         ) {
-                            when {
-                                showWindowsLauncherTray -> {
-                                    SidebarWindowsLauncherTray(
-                                        searchQuery = windowsSearchQuery,
-                                        onSearchQueryChange = { windowsSearchQuery = it },
-                                        pinnedApps = pinnedWindowApps,
-                                        allHelperApps = helperAppCandidates,
-                                        floatingWindowMode = floatingWindowMode,
-                                        onSwitchFloatingWindowMode = onSwitchFloatingWindowMode,
-                                        onBackToTools = { showWindowsLauncherTray = false },
-                                        onLaunchApp = { pkg, title, newInstance ->
-                                            onLaunchFloatingWindow(pkg, title, newInstance)
-                                        }
-                                    )
-                                }
-
-                                selectedTab == SidebarAssistantTab.PERFORMANCE -> {
-                                    SidebarPerformanceTabContent(
-                                        activeProfile = activeProfile,
-                                        capabilities = capabilities,
-                                        activeDropdown = activePerfDropdown,
-                                        retainedDropdown = if (keepPerfDropdownComposed) retainedPerfDropdown else null,
-                                        onOpenDropdown = { id, leftPx, topPx ->
-                                            perfAnchorLeftPx = leftPx
-                                            perfAnchorTopPx = topPx
-                                            activePerfDropdown = if (activePerfDropdown == id) null else id
-                                        },
-                                        onToggleAllowFloatingWindows = { allow ->
-                                            onUpdateProfile(
-                                                activeProfile.copy(
-                                                    allowFloatingWindows = allow
-                                                )
-                                            )
-                                        },
-                                        onShowUnavailableReason = onShowUnavailableReason
-                                    )
-                                }
-
-                                selectedTab == SidebarAssistantTab.TOOLS -> {
-                                    val tools = buildAssistantToolTiles(
-                                        activeGame = activeGame,
-                                        activeProfile = activeProfile,
-                                        capabilities = capabilities,
-                                        isRecording = isRecording,
-                                        hudVisible = hudVisible,
-                                        notesVisible = notesVisible,
-                                        stopwatchVisible = stopwatchVisible,
-                                        onAddCurrentAppToLibrary = onAddCurrentAppToLibrary,
-                                        onProbeNetworkAndToggleLowLatency = onProbeNetworkAndToggleLowLatency,
-                                        onUpdateProfile = onUpdateProfile,
-                                        onToggleHud = onToggleHud,
-                                        onFreeMemory = onFreeMemory,
-                                        onTakeScreenshot = onTakeScreenshot,
-                                        onToggleRecord = onToggleRecord,
-                                        onOpenWindowsTray = { showWindowsLauncherTray = true },
-                                        onToggleNotes = onToggleNotes,
-                                        onToggleStopwatch = onToggleStopwatch
-                                    )
-                                    LazyVerticalGrid(
-                                        columns = GridCells.Fixed(3),
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalArrangement = Arrangement.spacedBy(dimens.xs),
-                                        verticalArrangement = Arrangement.spacedBy(dimens.xs)
-                                    ) {
-                                        items(tools, key = { it.id }) { tile ->
-                                            AssistantGridTile(
-                                                tile = tile,
-                                                onUnavailableTap = onShowUnavailableReason
-                                            )
-                                        }
-                                    }
-                                }
-
-                                selectedTab == SidebarAssistantTab.ME -> {
-                                    val elapsedSec = if (sessionStartMs > 0L) {
-                                        ((nowMs - sessionStartMs) / 1000L).coerceAtLeast(0L)
-                                    } else {
-                                        0L
-                                    }
-                                    SidebarMeTabContent(
-                                        activeGame = activeGame,
-                                        todayPlaytimeMinutes = activeGame?.todayPlaytimeMinutes ?: 0,
-                                        sevenDayPlaytimeMinutes = sevenDayPlaytimeMinutes.coerceAtLeast(
-                                            activeGame?.todayPlaytimeMinutes ?: 0
-                                        ),
-                                        elapsedSessionSeconds = elapsedSec,
-                                        onOpenGameProfile = onOpenGameProfileInAnyArena,
-                                        onOpenAnyArena = onOpenAnyArenaHome,
-                                        onRestoreDisplayNow = onRestoreDisplayNow
-                                    )
-                                }
-                            }
-                        }
-
-                        // Optional 1-line status/unavailable reason footer inside the fixed panel
-                        if (!statusBanner.isNullOrBlank()) {
-                            Box(
+                            // 1. TOP STATS ROW: 3 columns, label small and value large (Addendum 6.3b)
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(ArenaTheme.shapes.buttonShape)
+                                    .clip(ArenaTheme.shapes.cardShape)
                                     .background(colors.surface)
-                                    .padding(horizontal = dimens.sm, vertical = 6.dp)
+                                    .padding(vertical = dimens.sm, horizontal = dimens.xs),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = statusBanner,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                AssistantTopStatColumn(
+                                    label = "Network latency",
+                                    value = metrics.latencyMs?.let { "$it ms" } ?: "—",
+                                    modifier = Modifier.weight(1f)
                                 )
+                                AssistantTopStatColumn(
+                                    label = "Frame rate",
+                                    value = metrics.fps?.let { "$it fps" } ?: "—",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                AssistantTopStatColumn(
+                                    label = "Temperature",
+                                    value = metrics.temperatureCelsius?.let {
+                                        String.format(Locale.US, "%.1f °C", it)
+                                    } ?: "—",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            // 2. FULL-WIDTH BRIGHTNESS SLIDER WITH LOCK ICON ON THUMB (Addendum 6.3b)
+                            BrightnessSliderWithLockThumb(
+                                brightness0to255 = brightnessVal,
+                                brightnessLocked = activeProfile.brightnessLock,
+                                onBrightnessChange = { newVal ->
+                                    brightnessVal = newVal
+                                    onBrightnessChanged(newVal.roundToInt(), activeProfile.brightnessLock)
+                                },
+                                onToggleBrightnessLock = {
+                                    val nextLock = !activeProfile.brightnessLock
+                                    onUpdateProfile(activeProfile.copy(brightnessLock = nextLock))
+                                    onBrightnessChanged(brightnessVal.roundToInt(), nextLock)
+                                }
+                            )
+
+                            GlassDivider()
+
+                            // 3. TAB CONTENT AREA (Fixed size, internal scroll if needed)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            ) {
+                                when {
+                                    showWindowsLauncherTray -> {
+                                        SidebarWindowsLauncherTray(
+                                            searchQuery = windowsSearchQuery,
+                                            onSearchQueryChange = { windowsSearchQuery = it },
+                                            pinnedApps = pinnedWindowApps,
+                                            allHelperApps = helperAppCandidates,
+                                            floatingWindowMode = floatingWindowMode,
+                                            onSwitchFloatingWindowMode = onSwitchFloatingWindowMode,
+                                            onBackToTools = { showWindowsLauncherTray = false },
+                                            onOpenManageApps = { showManageWindowApps = true },
+                                            onLaunchApp = { pkg, title, newInstance ->
+                                                onLaunchFloatingWindow(pkg, title, newInstance)
+                                            }
+                                        )
+                                    }
+
+                                    selectedTab == SidebarAssistantTab.PERFORMANCE -> {
+                                        SidebarPerformanceTabContent(
+                                            activeProfile = activeProfile,
+                                            capabilities = capabilities,
+                                            activeDropdown = activePerfDropdown,
+                                            retainedDropdown = if (keepPerfDropdownComposed) retainedPerfDropdown else null,
+                                            onOpenDropdown = { id, leftPx, topPx ->
+                                                perfAnchorLeftPx = leftPx
+                                                perfAnchorTopPx = topPx
+                                                activePerfDropdown = if (activePerfDropdown == id) null else id
+                                            },
+                                            onToggleAllowFloatingWindows = { allow ->
+                                                onUpdateProfile(
+                                                    activeProfile.copy(
+                                                        allowFloatingWindows = allow
+                                                    )
+                                                )
+                                            },
+                                            onShowUnavailableReason = onShowUnavailableReason
+                                        )
+                                    }
+
+                                    selectedTab == SidebarAssistantTab.TOOLS -> {
+                                        val tools = buildAssistantToolTiles(
+                                            activeGame = activeGame,
+                                            activeProfile = activeProfile,
+                                            capabilities = capabilities,
+                                            isRecording = isRecording,
+                                            hudVisible = hudVisible,
+                                            notesVisible = notesVisible,
+                                            stopwatchVisible = stopwatchVisible,
+                                            onAddCurrentAppToLibrary = onAddCurrentAppToLibrary,
+                                            onProbeNetworkAndToggleLowLatency = onProbeNetworkAndToggleLowLatency,
+                                            onUpdateProfile = onUpdateProfile,
+                                            onToggleHud = onToggleHud,
+                                            onFreeMemory = onFreeMemory,
+                                            onTakeScreenshot = onTakeScreenshot,
+                                            onToggleRecord = onToggleRecord,
+                                            onOpenWindowsTray = { showWindowsLauncherTray = true },
+                                            onToggleNotes = onToggleNotes,
+                                            onToggleStopwatch = onToggleStopwatch
+                                        )
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(3),
+                                            modifier = Modifier.fillMaxSize(),
+                                            horizontalArrangement = Arrangement.spacedBy(dimens.xs),
+                                            verticalArrangement = Arrangement.spacedBy(dimens.xs)
+                                        ) {
+                                            items(tools, key = { it.id }) { tile ->
+                                                AssistantGridTile(
+                                                    tile = tile,
+                                                    onUnavailableTap = onShowUnavailableReason
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    selectedTab == SidebarAssistantTab.ME -> {
+                                        val elapsedSec = if (sessionStartMs > 0L) {
+                                            ((nowMs - sessionStartMs) / 1000L).coerceAtLeast(0L)
+                                        } else {
+                                            0L
+                                        }
+                                        SidebarMeTabContent(
+                                            activeGame = activeGame,
+                                            todayPlaytimeMinutes = activeGame?.todayPlaytimeMinutes ?: 0,
+                                            sevenDayPlaytimeMinutes = sevenDayPlaytimeMinutes.coerceAtLeast(
+                                                activeGame?.todayPlaytimeMinutes ?: 0
+                                            ),
+                                            elapsedSessionSeconds = elapsedSec,
+                                            onOpenGameProfile = onOpenGameProfileInAnyArena,
+                                            onOpenAnyArena = onOpenAnyArenaHome,
+                                            onRestoreDisplayNow = onRestoreDisplayNow
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Optional 1-line status/unavailable reason footer inside the fixed panel
+                            if (!statusBanner.isNullOrBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(ArenaTheme.shapes.buttonShape)
+                                        .background(colors.surface)
+                                        .padding(horizontal = dimens.sm, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = statusBanner,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -769,17 +801,21 @@ fun GameAssistantSidebarOverlayWindow(
  * Slim Vertical Rail (Addendum 6.3a):
  * - Tabs: Performance, Tools, Me (icon above label; selected tab uses accent, others secondary text).
  * - Divider, then pinned apps for floating windows (app icons; tap launches freeform, long-press opens new window).
+ * - Plus (+) button at the bottom after all apps in the floating window launch apps list to add or remove apps.
  * - Scrolls vertically if it overflows.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SidebarVerticalRail(
     selectedTab: SidebarAssistantTab,
+    isManageAppsMode: Boolean,
     onSelectTab: (SidebarAssistantTab) -> Unit,
     pinnedApps: List<GameEntity>,
     helperFallbackApps: List<InstalledAppCandidate>,
     onTapPinnedApp: (String, String) -> Unit,
-    onLongPressPinnedApp: (String, String) -> Unit
+    onLongPressPinnedApp: (String, String) -> Unit,
+    onRemovePinnedApp: (String, String) -> Unit,
+    onOpenManageApps: () -> Unit
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
@@ -800,26 +836,28 @@ private fun SidebarVerticalRail(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(dimens.xs)
         ) {
-            RailTabItem(
-                icon = Icons.Default.Speed,
-                label = "Perf",
-                selected = selectedTab == SidebarAssistantTab.PERFORMANCE,
-                onClick = { onSelectTab(SidebarAssistantTab.PERFORMANCE) }
-            )
-            RailTabItem(
-                icon = Icons.Default.Build,
-                label = "Tools",
-                selected = selectedTab == SidebarAssistantTab.TOOLS,
-                onClick = { onSelectTab(SidebarAssistantTab.TOOLS) }
-            )
-            RailTabItem(
-                icon = Icons.Default.Person,
-                label = "Me",
-                selected = selectedTab == SidebarAssistantTab.ME,
-                onClick = { onSelectTab(SidebarAssistantTab.ME) }
-            )
+            if (!isManageAppsMode) {
+                RailTabItem(
+                    icon = Icons.Default.Speed,
+                    label = "Perf",
+                    selected = selectedTab == SidebarAssistantTab.PERFORMANCE,
+                    onClick = { onSelectTab(SidebarAssistantTab.PERFORMANCE) }
+                )
+                RailTabItem(
+                    icon = Icons.Default.Build,
+                    label = "Tools",
+                    selected = selectedTab == SidebarAssistantTab.TOOLS,
+                    onClick = { onSelectTab(SidebarAssistantTab.TOOLS) }
+                )
+                RailTabItem(
+                    icon = Icons.Default.Person,
+                    label = "Me",
+                    selected = selectedTab == SidebarAssistantTab.ME,
+                    onClick = { onSelectTab(SidebarAssistantTab.ME) }
+                )
 
-            GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+                GlassDivider(modifier = Modifier.padding(vertical = 4.dp))
+            }
 
             val railWindowApps = if (pinnedApps.isNotEmpty()) {
                 pinnedApps.map { it.packageName to it.title }
@@ -831,20 +869,233 @@ private fun SidebarVerticalRail(
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(ArenaTheme.shapes.buttonShape)
-                        .background(colors.surface)
-                        .combinedClickable(
-                            onClick = { onTapPinnedApp(pkg, title) },
-                            onLongClick = { onLongPressPinnedApp(pkg, title) }
-                        )
                         .testTag("sidebar_rail_app_$pkg"),
                     contentAlignment = Alignment.Center
                 ) {
-                    AppIconAvatar(
-                        packageName = pkg,
-                        contentDescription = title,
-                        size = 32.dp
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(ArenaTheme.shapes.pillShape)
+                            .background(colors.surface)
+                            .combinedClickable(
+                                onClick = { onTapPinnedApp(pkg, title) },
+                                onLongClick = { onLongPressPinnedApp(pkg, title) }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AppIconAvatar(
+                            packageName = pkg,
+                            contentDescription = title,
+                            size = 34.dp
+                        )
+                    }
+
+                    // In Manage apps mode, show red minus (-) badge on top-right of each rail app icon
+                    if (isManageAppsMode) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(18.dp)
+                                .clip(ArenaTheme.shapes.pillShape)
+                                .background(colors.danger)
+                                .clickable { onRemovePinnedApp(pkg, title) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Remove,
+                                contentDescription = "Remove $title",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Plus (+) button after (at the bottom of) all apps in the floating window launch apps list
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(ArenaTheme.shapes.pillShape)
+                    .background(if (isManageAppsMode) colors.accent else colors.surfaceElevated)
+                    .clickable(onClick = onOpenManageApps)
+                    .testTag("sidebar_rail_manage_apps_plus_btn"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isManageAppsMode) Icons.Default.Close else Icons.Default.Add,
+                    contentDescription = "Manage floating window apps",
+                    tint = if (isManageAppsMode) colors.onAccent else colors.textPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * In-Sidebar "Manage apps" panel opened by tapping the plus (+) button at the bottom of the
+ * floating window apps list in the sidebar.
+ * Allows adding (+) or removing (-) apps from the floating window launch apps list, grouped A–Z.
+ */
+@Composable
+private fun SidebarManageFloatingAppsPanel(
+    pinnedApps: List<GameEntity>,
+    allInstalledApps: List<InstalledAppCandidate>,
+    onToggleAppPinned: (String, String, Boolean) -> Unit,
+    onDone: () -> Unit
+) {
+    val colors = ArenaTheme.colors
+    val dimens = ArenaTheme.dimens
+    val pinnedPackageSet = remember(pinnedApps) { pinnedApps.map { it.packageName }.toSet() }
+
+    // Group all installed apps alphabetically by first letter (A..Z, #)
+    val groupedApps = remember(allInstalledApps) {
+        allInstalledApps
+            .sortedBy { it.title.lowercase() }
+            .groupBy { candidate ->
+                val ch = candidate.title.trim().firstOrNull()?.uppercaseChar() ?: '#'
+                if (ch in 'A'..'Z') ch.toString() else "#"
+            }
+            .toSortedMap()
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(dimens.md)
+            .testTag("sidebar_manage_floating_apps_panel"),
+        verticalArrangement = Arrangement.spacedBy(dimens.sm)
+    ) {
+        // Header: Back arrow + "Manage apps" + "Done" pill button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(dimens.xs)
+            ) {
+                IconButton(
+                    onClick = onDone,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = colors.textPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
+                }
+                Text(
+                    text = "Manage apps",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+            }
+
+            Button(
+                onClick = onDone,
+                shape = ArenaTheme.shapes.pillShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent
+                ),
+                contentPadding = PaddingValues(horizontal = dimens.md, vertical = 4.dp),
+                modifier = Modifier
+                    .height(34.dp)
+                    .testTag("sidebar_manage_apps_done_btn")
+            ) {
+                Text(
+                    text = "Done",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Text(
+            text = "You can add between 1 and 20 apps. Tap an app to add or remove it from the floating window list.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary
+        )
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(dimens.xs),
+            verticalArrangement = Arrangement.spacedBy(dimens.sm)
+        ) {
+            groupedApps.forEach { (letter, appsInGroup) ->
+                item(
+                    key = "header_$letter",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    Text(
+                        text = letter,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+                    )
+                }
+
+                items(appsInGroup, key = { it.packageName }) { app ->
+                    val isPinned = app.packageName in pinnedPackageSet
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(ArenaTheme.shapes.buttonShape)
+                            .clickable {
+                                onToggleAppPinned(app.packageName, app.title, !isPinned)
+                            }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("manage_floating_app_item_${app.packageName}"),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier.size(48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AppIconAvatar(
+                                packageName = app.packageName,
+                                contentDescription = app.title,
+                                size = 40.dp
+                            )
+
+                            // Plus (+) badge if not in list, or Minus (-) badge if already added
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(18.dp)
+                                    .clip(ArenaTheme.shapes.pillShape)
+                                    .background(if (isPinned) colors.danger else colors.accent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isPinned) Icons.Default.Remove else Icons.Default.Add,
+                                    contentDescription = if (isPinned) "Remove ${app.title}" else "Add ${app.title}",
+                                    tint = if (isPinned) colors.textPrimary else colors.onAccent,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = app.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }
@@ -1383,6 +1634,7 @@ private fun SidebarWindowsLauncherTray(
     floatingWindowMode: FloatingWindowMode,
     onSwitchFloatingWindowMode: (FloatingWindowMode) -> Unit,
     onBackToTools: () -> Unit,
+    onOpenManageApps: () -> Unit = {},
     onLaunchApp: (String, String, Boolean) -> Unit
 ) {
     val colors = ArenaTheme.colors
@@ -1518,6 +1770,45 @@ private fun SidebarWindowsLauncherTray(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = app.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Plus (+) button after all apps in the floating window launch apps list
+            item(key = "manage_floating_apps_plus_tile") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(70.dp)
+                        .clip(ArenaTheme.shapes.buttonShape)
+                        .background(colors.surfaceElevated)
+                        .clickable(onClick = onOpenManageApps)
+                        .padding(6.dp)
+                        .testTag("windows_tray_manage_apps_plus_btn"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(ArenaTheme.shapes.pillShape)
+                            .background(colors.accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Manage floating window apps",
+                            tint = colors.onAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Manage apps",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.textPrimary,
                         maxLines = 1,

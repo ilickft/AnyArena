@@ -297,12 +297,34 @@ class InGameOverlayWindowController(
                 val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: continue
                 val isGame = (appInfo.category == ApplicationInfo.CATEGORY_GAME) ||
                     ((appInfo.flags and ApplicationInfo.FLAG_IS_GAME) != 0)
-                if (!isGame) {
-                    val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
-                    list.add(InstalledAppCandidate(pkg, label, isGameCategory = false))
+                val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
+                list.add(InstalledAppCandidate(pkg, label, isGameCategory = isGame))
+            }
+            val sorted = list.distinctBy { it.packageName }.sortedBy { it.title.lowercase() }
+            _helperApps.value = sorted
+
+            // Seed initial pinned apps if the database has no pinned apps yet so users can immediately see and remove/add them
+            if (_pinnedApps.value.isEmpty() && sorted.isNotEmpty()) {
+                val initialApps = sorted.filter { !it.isGameCategory }.ifEmpty { sorted }.take(4)
+                initialApps.forEachIndexed { idx, app ->
+                    val existing = database.dao().getGame(app.packageName)
+                    if (existing != null) {
+                        if (!existing.isPinnedWindow) {
+                            database.dao().upsertGame(existing.copy(isPinnedWindow = true, manualOrder = idx))
+                        }
+                    } else {
+                        database.dao().upsertGame(
+                            GameEntity(
+                                packageName = app.packageName,
+                                title = app.title,
+                                isHidden = true,
+                                isPinnedWindow = true,
+                                manualOrder = idx
+                            )
+                        )
+                    }
                 }
             }
-            _helperApps.value = list.distinctBy { it.packageName }.sortedBy { it.title.lowercase() }
         }
     }
 
@@ -1084,6 +1106,39 @@ class InGameOverlayWindowController(
                                     useTaskbarTrampolineHack = cfg.taskbarFreeformHackEnabled
                                 )
                                 showPanelBanner(resMsg)
+                            }
+                        },
+                        onTogglePinnedWindowApp = { pkg, title, shouldPin ->
+                            ioScope.launch {
+                                val currentPinnedCount = _pinnedApps.value.size
+                                if (shouldPin && currentPinnedCount >= 20) {
+                                    showPanelBanner("Maximum of 20 apps reached")
+                                    return@launch
+                                }
+                                if (!shouldPin && currentPinnedCount <= 1) {
+                                    showPanelBanner("Keep at least 1 app in the floating window list")
+                                    return@launch
+                                }
+                                val existing = database.dao().getGame(pkg)
+                                val nextOrder = (_pinnedApps.value.maxOfOrNull { it.manualOrder } ?: -1) + 1
+                                if (existing != null) {
+                                    database.dao().upsertGame(
+                                        existing.copy(
+                                            isPinnedWindow = shouldPin,
+                                            manualOrder = if (shouldPin) nextOrder else existing.manualOrder
+                                        )
+                                    )
+                                } else if (shouldPin) {
+                                    database.dao().upsertGame(
+                                        GameEntity(
+                                            packageName = pkg,
+                                            title = title,
+                                            isHidden = true,
+                                            isPinnedWindow = true,
+                                            manualOrder = nextOrder
+                                        )
+                                    )
+                                }
                             }
                         },
                         onAddCurrentAppToLibrary = {

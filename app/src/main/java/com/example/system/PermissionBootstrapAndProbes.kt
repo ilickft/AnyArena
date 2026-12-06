@@ -196,19 +196,44 @@ class PermissionBootstrapAndProbes(
      * Runs in the background on every launch while the boot animation is playing:
      * 1. Refreshes Shizuku binder state.
      * 2. Verifies all 8 permission states.
-     * 3. If Shizuku is bound and any system permission is missing, auto-grants in the background.
+     * 3. If Shizuku is active and any system permission is missing, re-grants missing permissions silently.
      * 4. Probes device capabilities and returns the list of any permissions still not granted.
      */
     suspend fun verifyAllPermissionsDuringBoot(): List<PermissionItemStatus> {
         _isVerifyingInBackground.value = true
-        _bootVerificationStatusText.value = "Verifying permissions..."
+        _bootVerificationStatusText.value = ""
         backend.refreshState()
+
+        // If Shizuku is running and approved, give the UserService binder a brief moment to connect on cold start
+        var waitTicks = 0
+        while (backend.state.value != ShizukuConnectionState.READY_BOUND && waitTicks < 10) {
+            backend.refreshState()
+            if (backend.state.value == ShizukuConnectionState.READY_BOUND) break
+            kotlinx.coroutines.delay(50L)
+            waitTicks++
+        }
+
         val initialList = checkAllPermissionsNow()
         val missingGrantable = initialList.any { it.id != PermissionItemId.SHIZUKU && !it.isGranted }
 
-        if (backend.state.value == ShizukuConnectionState.READY_BOUND && missingGrantable) {
-            _bootVerificationStatusText.value = "Auto-granting permissions via Shizuku..."
-            runAutoGrantWithShizuku()
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            if (missingGrantable) {
+                runAutoGrantWithShizuku(onlyMissing = true)
+            } else {
+                _bootstrapSteps.value = initialList.map { item ->
+                    BootstrapProgressStep(
+                        id = item.id,
+                        label = item.id.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() },
+                        passed = item.isGranted,
+                        checked = true
+                    )
+                }
+                probeDeviceCapabilities()
+            }
+            // When Shizuku is active on boot, re-grant has run silently — return empty so no warning page is shown after loading
+            _bootVerificationStatusText.value = ""
+            _isVerifyingInBackground.value = false
+            return emptyList()
         } else {
             _bootstrapSteps.value = initialList.map { item ->
                 BootstrapProgressStep(
@@ -223,11 +248,7 @@ class PermissionBootstrapAndProbes(
 
         val finalPermissions = checkAllPermissionsNow()
         val missing = finalPermissions.filter { !it.isGranted }
-        _bootVerificationStatusText.value = if (missing.isEmpty()) {
-            "All permissions verified"
-        } else {
-            "${missing.size} permission(s) require attention"
-        }
+        _bootVerificationStatusText.value = ""
         _isVerifyingInBackground.value = false
         return missing
     }
@@ -243,30 +264,41 @@ class PermissionBootstrapAndProbes(
     }
 
     /**
-     * Auto-grants all system permissions via Shizuku UserService (Part 1.2),
+     * Auto-grants system permissions via Shizuku UserService (Part 1.2),
      * reading each one back to verify. Hard timeout of 10 seconds.
      */
-    suspend fun runAutoGrantWithShizuku(): Boolean {
+    suspend fun runAutoGrantWithShizuku(onlyMissing: Boolean = false): Boolean {
         val pkg = context.packageName
+        val currentStatusMap = checkAllPermissionsNow().associateBy { it.id }
         val stepDefs = listOf(
-            PermissionItemId.NOTIFICATIONS to "Notifications" to "pm grant $pkg android.permission.POST_NOTIFICATIONS",
-            PermissionItemId.OVERLAY to "Overlay" to "appops set $pkg SYSTEM_ALERT_WINDOW allow",
-            PermissionItemId.USAGE_STATS to "Usage access" to "appops set $pkg GET_USAGE_STATS allow",
-            PermissionItemId.WRITE_SETTINGS to "Modify settings" to "appops set $pkg WRITE_SETTINGS allow",
-            PermissionItemId.WRITE_SECURE_SETTINGS to "Secure settings" to "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS",
-            PermissionItemId.DND_POLICY to "Do Not Disturb" to "cmd notification allow_dnd $pkg",
+            PermissionItemId.NOTIFICATIONS to "Notifications" to
+                "pm grant $pkg android.permission.POST_NOTIFICATIONS; appops set $pkg POST_NOTIFICATION allow",
+            PermissionItemId.OVERLAY to "Overlay" to
+                "appops set $pkg SYSTEM_ALERT_WINDOW allow",
+            PermissionItemId.USAGE_STATS to "Usage access" to
+                "appops set $pkg GET_USAGE_STATS allow; appops set $pkg LOADER_USAGE_STATS allow",
+            PermissionItemId.WRITE_SETTINGS to "Modify settings" to
+                "appops set $pkg WRITE_SETTINGS allow",
+            PermissionItemId.WRITE_SECURE_SETTINGS to "Secure settings" to
+                "pm grant $pkg android.permission.WRITE_SECURE_SETTINGS",
+            PermissionItemId.DND_POLICY to "Do Not Disturb" to
+                "cmd notification allow_dnd $pkg; appops set $pkg ACCESS_NOTIFICATIONS allow",
             PermissionItemId.UNRESTRICTED_BATTERY to "Battery exemption" to
-                "cmd deviceidle whitelist +$pkg; appops set $pkg RUN_IN_BACKGROUND allow; am set-standby-bucket $pkg active"
+                "cmd deviceidle whitelist +$pkg; dumpsys deviceidle whitelist +$pkg; appops set $pkg RUN_IN_BACKGROUND allow; appops set $pkg RUN_ANY_IN_BACKGROUND allow; am set-standby-bucket $pkg active"
         )
 
         _bootstrapSteps.value = stepDefs.map { (pair, _) ->
-            BootstrapProgressStep(pair.first, pair.second, passed = false, checked = false)
+            val alreadyGranted = currentStatusMap[pair.first]?.isGranted == true
+            BootstrapProgressStep(pair.first, pair.second, passed = alreadyGranted, checked = alreadyGranted && onlyMissing)
         }
 
         val completedWithinTimeout = withTimeoutOrNull(10_000L) {
             stepDefs.forEachIndexed { index, (pair, cmd) ->
                 val id = pair.first
-                backend.runShell(cmd)
+                val alreadyGranted = currentStatusMap[id]?.isGranted == true
+                if (!onlyMissing || !alreadyGranted) {
+                    backend.runShell(cmd)
+                }
                 val updatedStatus = checkAllPermissionsNow().firstOrNull { it.id == id }
                 val verified = updatedStatus?.isGranted == true
                 if (!verified) {

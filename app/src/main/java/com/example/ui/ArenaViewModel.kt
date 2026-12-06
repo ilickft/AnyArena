@@ -325,14 +325,18 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            val missingPermissions = withContext(Dispatchers.IO) {
-                bootstrap.getMissingPermissions()
-            }
-
-            _rootScreen.value = if (missingPermissions.isEmpty()) {
-                ArenaRootScreen.HOME
+            if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                // Shizuku is active: verification and re-grant of any missing permissions ran during boot -> no warning after loading
+                _rootScreen.value = ArenaRootScreen.HOME
             } else {
-                ArenaRootScreen.PERMISSIONS_PAGE
+                val missingPermissions = withContext(Dispatchers.IO) {
+                    bootstrap.getMissingPermissions()
+                }
+                _rootScreen.value = if (missingPermissions.isEmpty()) {
+                    ArenaRootScreen.HOME
+                } else {
+                    ArenaRootScreen.PERMISSIONS_PAGE
+                }
             }
             syncForegroundTelemetryLoop()
         }
