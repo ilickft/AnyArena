@@ -482,3 +482,18 @@ fun ArenaThemeProvider(
         )
     }
 }
+
+/**
+ * Fixed brand palette for the gamepad mark and the thriller boot sequence.
+ * Intentionally theme-independent so the logo and boot animation always look the same.
+ */
+object ArenaBrand {
+    val Black = Color(0xFF000000)
+    val Ink = Color(0xFF14060E)
+    val Crimson = Color(0xFFFF2A55)
+    val Ember = Color(0xFFFF5A2A)
+    val Amber = Color(0xFFFFB020)
+    val Bolt = Color(0xFFFFF4D6)
+    val HotWhite = Color(0xFFFFF1EA)
+    val GlitchCyan = Color(0xFF22E4FF)
+}

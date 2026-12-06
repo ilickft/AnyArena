@@ -43,6 +43,7 @@ data class ArenaAppSettings(
     val cornerStep: ArenaCornerStep = ArenaCornerStep.BALANCED,
     val motionSpeed: ArenaMotionSpeed = ArenaMotionSpeed.NORMAL,
     val launchAnimationEnabled: Boolean = true,
+    val soundEffectsEnabled: Boolean = true,
     val viewMode: LibraryViewMode = LibraryViewMode.CAROUSEL,
     val sortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
     val gaugeBarStyle: Boolean = false,
@@ -54,7 +55,7 @@ data class ArenaAppSettings(
     val hudOpacity: Float = 0.88f,
     val hudSampleIntervalSec: Int = 1,
     val floatingWindowMode: FloatingWindowMode = FloatingWindowMode.TASKBAR_FREEFORM,
-    val defaultWindowPresetName: String = "STANDARD",
+    val defaultWindowPresetName: String = "PORTRAIT_PANEL",
     val showTaskbarControlPill: Boolean = true,
     val taskbarFreeformHackEnabled: Boolean = true,
     val maxFloatingWindows: Int = 3,
@@ -98,6 +99,7 @@ class ArenaPreferences(private val context: Context) {
         val CORNER_STEP = stringPreferencesKey("corner_step")
         val MOTION_SPEED = stringPreferencesKey("motion_speed")
         val LAUNCH_ANIM = booleanPreferencesKey("launch_anim")
+        val SOUND_FX = booleanPreferencesKey("sound_fx")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SORT_ORDER = stringPreferencesKey("sort_order")
         val GAUGE_BAR_STYLE = booleanPreferencesKey("gauge_bar_style")
@@ -109,7 +111,7 @@ class ArenaPreferences(private val context: Context) {
         val HUD_OPACITY = floatPreferencesKey("hud_opacity")
         val HUD_INTERVAL = intPreferencesKey("hud_interval")
         val FLOATING_WINDOW_MODE = stringPreferencesKey("floating_window_mode")
-        val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset")
+        val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset_v2")
         val SHOW_TASKBAR_PILL = booleanPreferencesKey("show_taskbar_pill")
         val TASKBAR_FREEFORM_HACK = booleanPreferencesKey("taskbar_freeform_hack")
         val MAX_WINDOWS = intPreferencesKey("max_windows")
@@ -146,6 +148,7 @@ class ArenaPreferences(private val context: Context) {
             cornerStep = runCatching { ArenaCornerStep.valueOf(prefs[Keys.CORNER_STEP] ?: "BALANCED") }.getOrDefault(ArenaCornerStep.BALANCED),
             motionSpeed = runCatching { ArenaMotionSpeed.valueOf(prefs[Keys.MOTION_SPEED] ?: "NORMAL") }.getOrDefault(ArenaMotionSpeed.NORMAL),
             launchAnimationEnabled = prefs[Keys.LAUNCH_ANIM] ?: true,
+            soundEffectsEnabled = prefs[Keys.SOUND_FX] ?: true,
             viewMode = runCatching { LibraryViewMode.valueOf(prefs[Keys.VIEW_MODE] ?: "CAROUSEL") }.getOrDefault(LibraryViewMode.CAROUSEL),
             sortOrder = runCatching { LibrarySortOrder.valueOf(prefs[Keys.SORT_ORDER] ?: "RECENT") }.getOrDefault(LibrarySortOrder.RECENT),
             gaugeBarStyle = prefs[Keys.GAUGE_BAR_STYLE] ?: false,
@@ -159,7 +162,7 @@ class ArenaPreferences(private val context: Context) {
             floatingWindowMode = runCatching {
                 FloatingWindowMode.valueOf(prefs[Keys.FLOATING_WINDOW_MODE] ?: "TASKBAR_FREEFORM")
             }.getOrDefault(FloatingWindowMode.TASKBAR_FREEFORM),
-            defaultWindowPresetName = prefs[Keys.DEFAULT_WINDOW_PRESET] ?: "STANDARD",
+            defaultWindowPresetName = prefs[Keys.DEFAULT_WINDOW_PRESET] ?: "PORTRAIT_PANEL",
             showTaskbarControlPill = prefs[Keys.SHOW_TASKBAR_PILL] ?: true,
             taskbarFreeformHackEnabled = prefs[Keys.TASKBAR_FREEFORM_HACK] ?: true,
             maxFloatingWindows = prefs[Keys.MAX_WINDOWS] ?: 3,
@@ -234,6 +237,7 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.CORNER_STEP] = updated.cornerStep.name
             prefs[Keys.MOTION_SPEED] = updated.motionSpeed.name
             prefs[Keys.LAUNCH_ANIM] = updated.launchAnimationEnabled
+            prefs[Keys.SOUND_FX] = updated.soundEffectsEnabled
             prefs[Keys.VIEW_MODE] = updated.viewMode.name
             prefs[Keys.SORT_ORDER] = updated.sortOrder.name
             prefs[Keys.GAUGE_BAR_STYLE] = updated.gaugeBarStyle

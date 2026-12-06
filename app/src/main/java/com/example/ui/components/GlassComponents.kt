@@ -948,64 +948,6 @@ fun ArenaCompactGauge(
     }
 }
 
-@Composable
-fun AnyArenaLogoMark(
-    modifier: Modifier = Modifier,
-    ringProgress: Float = 1f,
-    chevronProgress: Float = 1f
-) {
-    val colors = ArenaTheme.colors
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = w * 0.085f
-        val ringRadius = w * 0.36f
-        val center = Offset(w / 2f, h * 0.54f)
-
-        if (ringProgress > 0f) {
-            drawArc(
-                color = colors.textPrimary,
-                startAngle = 130f,
-                sweepAngle = 280f * ringProgress.coerceIn(0f, 1f),
-                useCenter = false,
-                topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
-                size = Size(ringRadius * 2f, ringRadius * 2f),
-                style = Stroke(width = stroke, cap = StrokeCap.Round)
-            )
-        }
-
-        if (chevronProgress > 0f) {
-            val p = chevronProgress.coerceIn(0f, 1f)
-            val apexY = h * (0.14f + (1f - p) * 0.18f)
-            val baseBottom = h * 0.84f
-            val path = Path().apply {
-                moveTo(w * 0.50f, apexY)
-                lineTo(w * 0.24f, baseBottom)
-                lineTo(w * 0.35f, baseBottom)
-                lineTo(w * 0.50f, apexY + (baseBottom - apexY) * 0.36f)
-                lineTo(w * 0.65f, baseBottom)
-                lineTo(w * 0.76f, baseBottom)
-                close()
-            }
-            drawPath(
-                path = path,
-                color = colors.textPrimary.copy(alpha = p)
-            )
-            val barPath = Path().apply {
-                moveTo(w * 0.39f, h * 0.62f)
-                lineTo(w * 0.61f, h * 0.62f)
-                lineTo(w * 0.64f, h * 0.70f)
-                lineTo(w * 0.36f, h * 0.70f)
-                close()
-            }
-            drawPath(
-                path = barPath,
-                color = colors.accent.copy(alpha = p)
-            )
-        }
-    }
-}
-
 enum class ArenaIllustrationType {
     NO_GAMES,
     NO_SHIZUKU,

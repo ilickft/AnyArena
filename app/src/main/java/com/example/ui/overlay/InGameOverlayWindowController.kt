@@ -43,6 +43,7 @@ import com.example.system.HardwareMetricsSampler
 import com.example.system.PermissionBootstrapAndProbes
 import com.example.system.SafetyNetAndSessionEngine
 import com.example.ui.InstalledAppCandidate
+import com.example.system.ArenaSfx
 import com.example.ui.theme.ArenaPaletteSeeds
 import com.example.ui.theme.ArenaThemeProvider
 import kotlinx.coroutines.CoroutineScope
@@ -97,7 +98,13 @@ private class FloatingWindowOverlayHolder(
     val view: ComposeView,
     val lp: WindowManager.LayoutParams,
     val lifecycleOwner: OverlayComposeLifecycleOwner,
-    val sessionFlow: MutableStateFlow<FloatingWindowSession>
+    val sessionFlow: MutableStateFlow<FloatingWindowSession>,
+    var leftCornerView: ComposeView? = null,
+    var leftCornerLp: WindowManager.LayoutParams? = null,
+    var leftCornerLifecycle: OverlayComposeLifecycleOwner? = null,
+    var rightCornerView: ComposeView? = null,
+    var rightCornerLp: WindowManager.LayoutParams? = null,
+    var rightCornerLifecycle: OverlayComposeLifecycleOwner? = null
 )
 
 /**
@@ -396,6 +403,17 @@ class InGameOverlayWindowController(
         return Triple(realW, realH, clampedY)
     }
 
+
+    /**
+     * Lets an overlay window extend into the display cutout (notch / punch-hole) and ignores system-bar fitting,
+     * exactly like the built-in OEM game bars: a left-side handle sits at the true screen edge instead of
+     * being pushed away from the camera cutout.
+     */
+    private fun WindowManager.LayoutParams.ignoreDisplayCutout() {
+        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        fitInsetsTypes = 0
+    }
+
     private fun ensureOverlaysAttachedAndVisible() {
         if (!Settings.canDrawOverlays(context)) return
         if (_activeProfile.value.sidebarEnabled) {
@@ -479,11 +497,7 @@ class InGameOverlayWindowController(
 
         val cfg = _currentSettings.value
         val activeWins = windows.openWindows.value
-        val desiredIds = activeWins.filter { win ->
-            win.isMinimized ||
-                win.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY ||
-                (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && cfg.showTaskbarControlPill)
-        }.map { it.id }.toSet()
+        val desiredIds = activeWins.map { it.id }.toSet()
 
         // Remove any overlay holders no longer needed
         val toRemove = floatingWindowOverlays.keys.filter { it !in desiredIds }
@@ -501,7 +515,6 @@ class InGameOverlayWindowController(
             .coerceAtLeast((8f * density).roundToInt())
 
         for (win in activeWins) {
-            if (win.id !in desiredIds) continue
             val existing = floatingWindowOverlays[win.id]
             val targetX: Int
             val targetY: Int
@@ -529,8 +542,13 @@ class InGameOverlayWindowController(
                 targetY = win.boundsTop.coerceIn(topInsetPx, (screenH - targetH).coerceAtLeast(topInsetPx))
             }
 
-            if (existing != null) {
+            val holder = if (existing != null) {
                 existing.sessionFlow.value = win
+                val showMainView = win.isMinimized ||
+                    win.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY ||
+                    (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && cfg.showTaskbarControlPill)
+                existing.view.visibility = if (showMainView) View.VISIBLE else View.GONE
+
                 val lp = existing.lp
                 if (lp.x != targetX || lp.y != targetY || lp.width != targetW || lp.height != targetH) {
                     lp.x = targetX
@@ -539,13 +557,28 @@ class InGameOverlayWindowController(
                     lp.height = targetH
                     runCatching { windowManager.updateViewLayout(existing.view, lp) }
                 }
+                existing
             } else {
                 attachFloatingWindowOverlay(
                     win = win,
                     initialX = targetX,
                     initialY = targetY,
                     initialW = targetW,
-                    initialH = targetH
+                    initialH = targetH,
+                    showMainView = win.isMinimized ||
+                        win.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY ||
+                        (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM && cfg.showTaskbarControlPill)
+                )
+            }
+
+            if (holder != null) {
+                syncTaskbarCornerHandles(
+                    holder = holder,
+                    win = win,
+                    screenW = screenW,
+                    screenH = screenH,
+                    topInsetPx = topInsetPx,
+                    density = density
                 )
             }
         }
@@ -556,13 +589,15 @@ class InGameOverlayWindowController(
         initialX: Int,
         initialY: Int,
         initialW: Int,
-        initialH: Int
-    ) {
-        if (!Settings.canDrawOverlays(context)) return
+        initialH: Int,
+        showMainView: Boolean
+    ): FloatingWindowOverlayHolder? {
+        if (!Settings.canDrawOverlays(context)) return null
         val lifecycleOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
         val sessionFlow = MutableStateFlow(win)
 
         val composeView = ComposeView(context).apply {
+            visibility = if (showMainView) View.VISIBLE else View.GONE
             setViewTreeLifecycleOwner(lifecycleOwner)
             setViewTreeViewModelStoreOwner(lifecycleOwner)
             setViewTreeSavedStateRegistryOwner(lifecycleOwner)
@@ -604,7 +639,7 @@ class InGameOverlayWindowController(
                             val bounds = windowManager.currentWindowMetrics.bounds
                             val maxW = (bounds.width() - 32).coerceAtLeast(320)
                             val maxH = (bounds.height() - 48).coerceAtLeast(240)
-                            val newW = (curr.boundsWidth + dwPx).coerceIn(260, maxW)
+                            val newW = (curr.boundsWidth + dwPx).coerceIn(240, maxW)
                             val newH = (curr.boundsHeight + dhPx).coerceIn(190, maxH)
                             ioScope.launch {
                                 windows.updateWindowBounds(
@@ -652,7 +687,12 @@ class InGameOverlayWindowController(
                             }
                         },
                         onClose = {
-                            windows.closeWindow(sessionFlow.value.packageName)
+                            val closedPkg = sessionFlow.value.packageName
+                            val activeGamePkg = safetyNet.activeSessionPackage.value
+                            // Notify safetyNet first so closing any window NEVER hides the in-game sidebar
+                            safetyNet.notifyFloatingWindowClosed(closedPkg)
+                            windows.closeWindow(closedPkg, activeGamePkg)
+                            ensureOverlaysAttachedAndVisible()
                         },
                         onAttachVirtualDisplaySurface = { surface, w, h ->
                             val curr = sessionFlow.value
@@ -698,11 +738,12 @@ class InGameOverlayWindowController(
             x = initialX
             y = initialY
             title = "AnyArenaFloatingWin_${win.packageName}"
+            ignoreDisplayCutout()
         }
 
-        runCatching {
+        return runCatching {
             windowManager.addView(composeView, lp)
-            floatingWindowOverlays[win.id] = FloatingWindowOverlayHolder(
+            val holder = FloatingWindowOverlayHolder(
                 sessionId = win.id,
                 packageName = win.packageName,
                 view = composeView,
@@ -710,11 +751,218 @@ class InGameOverlayWindowController(
                 lifecycleOwner = lifecycleOwner,
                 sessionFlow = sessionFlow
             )
+            floatingWindowOverlays[win.id] = holder
+            holder
+        }.getOrNull()
+    }
+
+    /**
+     * Attaches or updates the bottom-left and bottom-right curved corner bracket resize handles
+     * for Taskbar Freeform (`TASKBAR_FREEFORM`) windows so the user can drag either bottom corner
+     * to resize the window live while keeping 100% of the app's interior touch-passthrough.
+     */
+    private fun syncTaskbarCornerHandles(
+        holder: FloatingWindowOverlayHolder,
+        win: FloatingWindowSession,
+        screenW: Int,
+        screenH: Int,
+        topInsetPx: Int,
+        density: Float
+    ) {
+        val shouldShowCorners = !win.isMinimized && win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM
+        if (!shouldShowCorners) {
+            removeTaskbarCornerHandles(holder)
+            return
         }
+
+        val cornerSizePx = (32f * density).roundToInt()
+        val overhangPx = (3f * density).roundToInt()
+        val leftX = (win.boundsLeft - overhangPx).coerceIn(0, (screenW - cornerSizePx).coerceAtLeast(0))
+        val cornerY = (win.boundsTop + win.boundsHeight - cornerSizePx + overhangPx)
+            .coerceIn(topInsetPx, (screenH - cornerSizePx).coerceAtLeast(topInsetPx))
+        val rightX = (win.boundsLeft + win.boundsWidth - cornerSizePx + overhangPx)
+            .coerceIn(0, (screenW - cornerSizePx).coerceAtLeast(0))
+
+        // 1. Bottom-Left Corner Resize Handle
+        val existingLeft = holder.leftCornerView
+        val existingLeftLp = holder.leftCornerLp
+        if (existingLeft != null && existingLeftLp != null) {
+            if (existingLeftLp.x != leftX || existingLeftLp.y != cornerY) {
+                existingLeftLp.x = leftX
+                existingLeftLp.y = cornerY
+                runCatching { windowManager.updateViewLayout(existingLeft, existingLeftLp) }
+            }
+        } else {
+            val leftOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
+            val leftCompose = ComposeView(context).apply {
+                setViewTreeLifecycleOwner(leftOwner)
+                setViewTreeViewModelStoreOwner(leftOwner)
+                setViewTreeSavedStateRegistryOwner(leftOwner)
+                setContent {
+                    val cfg by _currentSettings.collectAsState()
+                    val session by holder.sessionFlow.collectAsState()
+                    ArenaThemeProvider(
+                        themeMode = cfg.themeMode,
+                        accentSource = cfg.accentSource,
+                        customSeedIndex = cfg.customSeedIndex,
+                        ambientAccent = ArenaPaletteSeeds.CyanSeed,
+                        blurLevel = cfg.blurLevel,
+                        tintStrength = cfg.tintStrength,
+                        cornerStep = cfg.cornerStep,
+                        motionSpeed = cfg.motionSpeed
+                    ) {
+                        TaskbarCornerResizeHandle(
+                            isRightCorner = false,
+                            packageName = session.packageName,
+                            onResizeDragBy = { dxPx, dyPx ->
+                                val curr = holder.sessionFlow.value
+                                val bounds = windowManager.currentWindowMetrics.bounds
+                                val maxW = (bounds.width() - 32).coerceAtLeast(320)
+                                val maxH = (bounds.height() - 48).coerceAtLeast(240)
+                                val minW = (240f * density).roundToInt().coerceAtMost(maxW)
+                                val minH = (190f * density).roundToInt().coerceAtMost(maxH)
+
+                                val rightEdge = curr.boundsLeft + curr.boundsWidth
+                                val newLeft = (curr.boundsLeft + dxPx).coerceIn(0, (rightEdge - minW).coerceAtLeast(0))
+                                val newW = (rightEdge - newLeft).coerceIn(minW, maxW)
+                                val newH = (curr.boundsHeight + dyPx).coerceIn(minH, maxH)
+                                ioScope.launch {
+                                    windows.updateWindowBounds(
+                                        packageName = curr.packageName,
+                                        newLeft = newLeft,
+                                        newTop = curr.boundsTop,
+                                        newWidth = newW,
+                                        newHeight = newH
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+            val leftLp = WindowManager.LayoutParams(
+                cornerSizePx,
+                cornerSizePx,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = leftX
+                y = cornerY
+                title = "AnyArenaCornerL_${win.packageName}"
+                ignoreDisplayCutout()
+            }
+            runCatching {
+                windowManager.addView(leftCompose, leftLp)
+                holder.leftCornerView = leftCompose
+                holder.leftCornerLp = leftLp
+                holder.leftCornerLifecycle = leftOwner
+            }
+        }
+
+        // 2. Bottom-Right Corner Resize Handle
+        val existingRight = holder.rightCornerView
+        val existingRightLp = holder.rightCornerLp
+        if (existingRight != null && existingRightLp != null) {
+            if (existingRightLp.x != rightX || existingRightLp.y != cornerY) {
+                existingRightLp.x = rightX
+                existingRightLp.y = cornerY
+                runCatching { windowManager.updateViewLayout(existingRight, existingRightLp) }
+            }
+        } else {
+            val rightOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
+            val rightCompose = ComposeView(context).apply {
+                setViewTreeLifecycleOwner(rightOwner)
+                setViewTreeViewModelStoreOwner(rightOwner)
+                setViewTreeSavedStateRegistryOwner(rightOwner)
+                setContent {
+                    val cfg by _currentSettings.collectAsState()
+                    val session by holder.sessionFlow.collectAsState()
+                    ArenaThemeProvider(
+                        themeMode = cfg.themeMode,
+                        accentSource = cfg.accentSource,
+                        customSeedIndex = cfg.customSeedIndex,
+                        ambientAccent = ArenaPaletteSeeds.CyanSeed,
+                        blurLevel = cfg.blurLevel,
+                        tintStrength = cfg.tintStrength,
+                        cornerStep = cfg.cornerStep,
+                        motionSpeed = cfg.motionSpeed
+                    ) {
+                        TaskbarCornerResizeHandle(
+                            isRightCorner = true,
+                            packageName = session.packageName,
+                            onResizeDragBy = { dxPx, dyPx ->
+                                val curr = holder.sessionFlow.value
+                                val bounds = windowManager.currentWindowMetrics.bounds
+                                val maxW = (bounds.width() - 32).coerceAtLeast(320)
+                                val maxH = (bounds.height() - 48).coerceAtLeast(240)
+                                val minW = (240f * density).roundToInt().coerceAtMost(maxW)
+                                val minH = (190f * density).roundToInt().coerceAtMost(maxH)
+
+                                val newW = (curr.boundsWidth + dxPx).coerceIn(minW, maxW)
+                                val newH = (curr.boundsHeight + dyPx).coerceIn(minH, maxH)
+                                ioScope.launch {
+                                    windows.updateWindowBounds(
+                                        packageName = curr.packageName,
+                                        newLeft = curr.boundsLeft,
+                                        newTop = curr.boundsTop,
+                                        newWidth = newW,
+                                        newHeight = newH
+                                    )
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+            val rightLp = WindowManager.LayoutParams(
+                cornerSizePx,
+                cornerSizePx,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = rightX
+                y = cornerY
+                title = "AnyArenaCornerR_${win.packageName}"
+                ignoreDisplayCutout()
+            }
+            runCatching {
+                windowManager.addView(rightCompose, rightLp)
+                holder.rightCornerView = rightCompose
+                holder.rightCornerLp = rightLp
+                holder.rightCornerLifecycle = rightOwner
+            }
+        }
+    }
+
+    private fun removeTaskbarCornerHandles(holder: FloatingWindowOverlayHolder) {
+        holder.leftCornerView?.let { v ->
+            runCatching { windowManager.removeViewImmediate(v) }
+        }
+        holder.leftCornerLifecycle?.onDestroy()
+        holder.leftCornerView = null
+        holder.leftCornerLp = null
+        holder.leftCornerLifecycle = null
+
+        holder.rightCornerView?.let { v ->
+            runCatching { windowManager.removeViewImmediate(v) }
+        }
+        holder.rightCornerLifecycle?.onDestroy()
+        holder.rightCornerView = null
+        holder.rightCornerLp = null
+        holder.rightCornerLifecycle = null
     }
 
     private fun removeFloatingWindowOverlay(sessionId: String) {
         val holder = floatingWindowOverlays.remove(sessionId) ?: return
+        removeTaskbarCornerHandles(holder)
         runCatching { windowManager.removeViewImmediate(holder.view) }
         holder.lifecycleOwner.onDestroy()
     }
@@ -875,6 +1123,15 @@ class InGameOverlayWindowController(
                                             sidebarHandleYFraction = savedFraction
                                         )
                                     }
+                                    val global = database.dao().getProfile("__GLOBAL__")
+                                    if (global != null) {
+                                        database.dao().upsertProfile(
+                                            global.copy(
+                                                sidebarRightSide = snapRight,
+                                                sidebarHandleYFraction = savedFraction
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         } else {
@@ -913,6 +1170,7 @@ class InGameOverlayWindowController(
             x = 0
             y = clampedY
             title = "AnyArenaSidebarHandle"
+            ignoreDisplayCutout()
         }
 
         runCatching {
@@ -961,6 +1219,8 @@ class InGameOverlayWindowController(
         if (_helperApps.value.isEmpty()) {
             scanHelperAppsInBackground()
         }
+        ArenaSfx.init(context)
+        ArenaSfx.panelOpen()
         _isPanelOpen.value = true
         handleWindowView?.visibility = View.GONE
         ensurePanelWindowAttached()
@@ -968,6 +1228,7 @@ class InGameOverlayWindowController(
     }
 
     fun closeSidebarPanel() {
+        if (_isPanelOpen.value) ArenaSfx.panelClose()
         _isPanelOpen.value = false
     }
 
@@ -1305,6 +1566,7 @@ class InGameOverlayWindowController(
                 runCatching { blurBehindRadius = radiusPx }
             }
             title = "AnyArenaSidebarPanel"
+            ignoreDisplayCutout()
         }
 
         runCatching {
@@ -1411,6 +1673,7 @@ class InGameOverlayWindowController(
             x = initialX
             y = initialY
             title = "AnyArenaLiveStatsHud"
+            ignoreDisplayCutout()
         }
 
         runCatching {
@@ -1507,6 +1770,7 @@ class InGameOverlayWindowController(
             x = (24f * density).roundToInt()
             y = (84f * density).roundToInt()
             title = "AnyArenaAuxOverlay"
+            ignoreDisplayCutout()
         }
 
         runCatching {

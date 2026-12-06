@@ -351,6 +351,12 @@ fun ArenaSettingsScreen(
                                 checked = settings.launchAnimationEnabled,
                                 onCheckedChange = { onUpdateSettings { s -> s.copy(launchAnimationEnabled = it) } }
                             )
+                            GlassInsetDivider()
+                            GlassDropdownToggleItem(
+                                title = "Sound Effects",
+                                checked = settings.soundEffectsEnabled,
+                                onCheckedChange = { onUpdateSettings { s -> s.copy(soundEffectsEnabled = it) } }
+                            )
                         }
                     }
                 }
@@ -654,6 +660,7 @@ fun ArenaSettingsScreen(
                             subtitle = "Initial window geometry calculated from real display bounds minus status bar.",
                             selectedValue = settings.defaultWindowPresetName,
                             options = listOf(
+                                ArenaDropdownOption("PORTRAIT_PANEL", "Left Portrait Panel (Default)"),
                                 ArenaDropdownOption("STANDARD", "Standard (Centered 1/4 inset)"),
                                 ArenaDropdownOption("LARGE", "Large (Centered 1/8 inset)"),
                                 ArenaDropdownOption("MAXIMIZED", "Maximized"),
@@ -994,7 +1001,7 @@ fun ArenaSettingsScreen(
                             ) {
                                 AnyArenaLogoMark(modifier = Modifier.size(52.dp))
                                 Column {
-                                    Text("AnyArena 1.0.2", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.1.0", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

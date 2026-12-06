@@ -9,6 +9,7 @@ import android.view.TextureView
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +23,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -92,6 +96,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -125,6 +133,7 @@ import com.example.ui.components.GlassDropdownSectionHeader
 import com.example.ui.components.GlassDropdownToggleItem
 import com.example.ui.components.GlassInsetDivider
 import com.example.ui.components.GlassPanel
+import com.example.ui.components.arenaTapSound
 import com.example.ui.theme.ArenaTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -312,6 +321,7 @@ fun GameAssistantSidebarOverlayWindow(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .arenaTapSound()
             .testTag("in_game_sidebar_overlay_root")
     ) {
         // Full-screen outside-tap catcher: consumes tap and closes panel so touch NEVER reaches the game (Addendum 6.3)
@@ -337,6 +347,7 @@ fun GameAssistantSidebarOverlayWindow(
             modifier = Modifier
                 .align(if (rightSide) Alignment.CenterEnd else Alignment.CenterStart)
                 .fillMaxHeight(0.95f)
+                .windowInsetsPadding(WindowInsets.displayCutout)
                 .padding(horizontal = dimens.sm)
                 .offset { IntOffset(slidePx, 0) }
                 .pointerInput(rightSide) {
@@ -2627,6 +2638,86 @@ private fun TaskbarFreeformControlPill(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Curved white corner bracket resize handle for Taskbar Freeform & Virtual Display floating windows.
+ * Hosted in its own touch-isolated 32.dp x 32.dp `TYPE_APPLICATION_OVERLAY` corner window
+ * (for Taskbar Freeform mode) so the entire interior of the app remains touch-passthrough,
+ * while dragging either bottom corner resizes the freeform window live.
+ */
+@Composable
+fun TaskbarCornerResizeHandle(
+    isRightCorner: Boolean,
+    packageName: String,
+    onResizeDragBy: (Int, Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = ArenaTheme.colors
+    val strokeColor = colors.textPrimary
+
+    Box(
+        modifier = modifier
+            .size(32.dp)
+            .pointerInput(isRightCorner, packageName) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    onResizeDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                }
+            }
+            .testTag(
+                if (isRightCorner) {
+                    "taskbar_corner_resize_right_$packageName"
+                } else {
+                    "taskbar_corner_resize_left_$packageName"
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val strokePx = 3.5.dp.toPx()
+            val inset = 4.dp.toPx()
+            val armLen = 17.dp.toPx()
+
+            val path = Path().apply {
+                if (isRightCorner) {
+                    // Bottom-right curved corner bracket
+                    moveTo(w - inset, h - inset - armLen)
+                    lineTo(w - inset, h - inset - 8.dp.toPx())
+                    quadraticTo(
+                        w - inset,
+                        h - inset,
+                        w - inset - 8.dp.toPx(),
+                        h - inset
+                    )
+                    lineTo(w - inset - armLen, h - inset)
+                } else {
+                    // Bottom-left curved corner bracket
+                    moveTo(inset, h - inset - armLen)
+                    lineTo(inset, h - inset - 8.dp.toPx())
+                    quadraticTo(
+                        inset,
+                        h - inset,
+                        inset + 8.dp.toPx(),
+                        h - inset
+                    )
+                    lineTo(inset + armLen, h - inset)
+                }
+            }
+
+            drawPath(
+                path = path,
+                color = strokeColor,
+                style = Stroke(
+                    width = strokePx,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+            )
         }
     }
 }

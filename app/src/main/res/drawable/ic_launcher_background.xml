@@ -13,13 +13,27 @@
                 android:endX="108"
                 android:endY="108"
                 android:type="linear">
-                <item
-                    android:color="#FF090D16"
-                    android:offset="0.0" />
-                <item
-                    android:color="#FF121A2E"
-                    android:offset="1.0" />
+                <item android:color="#FF1C0A26" android:offset="0.0" />
+                <item android:color="#FF0A0610" android:offset="0.55" />
+                <item android:color="#FF040408" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="56"
+                android:gradientRadius="52"
+                android:type="radial">
+                <item android:color="#66FF2A55" android:offset="0.0" />
+                <item android:color="#22FF2A55" android:offset="0.55" />
+                <item android:color="#00FF2A55" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Speed streaks -->
+    <path android:fillColor="#2EFF2A55" android:pathData="M0,80 L108,28 L108,35 L0,87 Z" />
+    <path android:fillColor="#26FF9A1F" android:pathData="M0,94 L108,42 L108,46 L0,98 Z" />
+    <path android:fillColor="#1AFFFFFF" android:pathData="M0,16 L70,-18 L76,-18 L0,22 Z" />
 </vector>

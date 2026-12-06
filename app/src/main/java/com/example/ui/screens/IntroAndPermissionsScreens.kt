@@ -74,115 +74,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Cold-start Launch Animation (Part 3.4 & Addendum 5B):
- * Plays on flat pure black background (#000000 in dark, flat light in light).
+ * Cold-start launch sequence: thriller boot animation with synced sound (see BootAnimation.kt).
  */
 @Composable
 fun ColdStartIntroScreen(
     launchAnimationEnabled: Boolean,
     reduceMotion: Boolean,
+    soundEnabled: Boolean = true,
     verificationStatusText: String = "",
     onFinished: () -> Unit
 ) {
-    val colors = ArenaTheme.colors
-    val dimens = ArenaTheme.dimens
-
-    val ringProgress = remember { Animatable(if (!launchAnimationEnabled || reduceMotion) 1f else 0f) }
-    val chevronProgress = remember { Animatable(if (!launchAnimationEnabled || reduceMotion) 1f else 0f) }
-    val wordmarkAlpha = remember { Animatable(0f) }
-    val letterSpacingEm = remember { Animatable(0.38f) }
-
-    LaunchedEffect(launchAnimationEnabled, reduceMotion) {
-        if (!launchAnimationEnabled || reduceMotion) {
-            wordmarkAlpha.animateTo(1f, tween(200))
-            delay(50L)
-            onFinished()
-            return@LaunchedEffect
-        }
-
-        ringProgress.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
-
-        val chevronJob = launch {
-            chevronProgress.animateTo(1f, tween(520, easing = FastOutSlowInEasing))
-        }
-        delay(220L)
-        val wordAlphaJob = launch {
-            wordmarkAlpha.animateTo(1f, tween(380))
-        }
-        val spacingJob = launch {
-            letterSpacingEm.animateTo(0.06f, tween(420, easing = FastOutSlowInEasing))
-        }
-        chevronJob.join()
-        wordAlphaJob.join()
-        spacingJob.join()
-        delay(180L)
-        onFinished()
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onFinished
-            )
-            .testTag("cold_start_intro_screen"),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(dimens.md)
-        ) {
-            AnyArenaLogoMark(
-                modifier = Modifier
-                    .size(dimens.heroMarkSize)
-                    .graphicsLayer {
-                        val scale = 0.88f + 0.12f * chevronProgress.value
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                ringProgress = ringProgress.value,
-                chevronProgress = chevronProgress.value
-            )
-
-            Text(
-                text = stringResource(R.string.app_name).uppercase(),
-                style = MaterialTheme.typography.displaySmall.copy(
-                    letterSpacing = (letterSpacingEm.value * 16f).sp
-                ),
-                color = colors.textPrimary.copy(alpha = wordmarkAlpha.value)
-            )
-
-            Text(
-                text = stringResource(R.string.brand_tagline),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.textSecondary.copy(alpha = wordmarkAlpha.value)
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = dimens.lg),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (verificationStatusText.isNotBlank()) {
-                Text(
-                    text = verificationStatusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.accent.copy(alpha = 0.85f)
-                )
-            }
-            Text(
-                text = stringResource(R.string.intro_skip_hint),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary.copy(alpha = 0.65f)
-            )
-        }
-    }
+    ThrillerBootAnimation(
+        play = launchAnimationEnabled && !reduceMotion,
+        soundEnabled = soundEnabled,
+        verificationStatusText = verificationStatusText,
+        onFinished = onFinished
+    )
 }
 
 /**

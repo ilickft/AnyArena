@@ -71,12 +71,13 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.hypot
 
 enum class SnapPreset(val label: String) {
+    PORTRAIT_PANEL("Left Portrait Panel (Default)"),
     STANDARD("Standard (Centered 1/4 inset)"),
     LARGE("Large (Centered 1/8 inset)"),
     MAXIMIZED("Maximized"),
     LEFT_HALF("Left half"),
     RIGHT_HALF("Right half"),
-    PHONE_SIZE("Phone size")
+    PHONE_SIZE("Phone size (Centered)")
 }
 
 enum class FreeformLaunchMethod(val description: String) {
@@ -357,6 +358,14 @@ class FloatingWindowController(
         val usableH = (dh - topBar).coerceAtLeast(dp(260))
 
         return when (preset) {
+            SnapPreset.PORTRAIT_PANEL -> {
+                // Tall portrait panel positioned cleanly on the left side of the screen (as shown in screenshot: ~27% width, ~84% height)
+                val panelW = (dw * 0.27f).toInt().coerceIn(dp(260), dp(370))
+                val panelH = (usableH * 0.88f).toInt().coerceIn(dp(260), (usableH - dp(10)).coerceAtLeast(dp(260)))
+                val left = (dw * 0.048f).toInt().coerceAtLeast(dp(28))
+                val top = (topBar + (usableH - panelH) / 2).coerceAtLeast(topBar)
+                Rect(left, top, left + panelW, (top + panelH).coerceAtMost(dh - dp(10)))
+            }
             SnapPreset.STANDARD -> {
                 // Centered, inset 1/4 on each side (farmerbb/Taskbar standard size)
                 val insetX = dw / 4
@@ -1248,12 +1257,33 @@ class FloatingWindowController(
         }
     }
 
-    fun closeWindow(packageName: String) {
+    fun closeWindow(packageName: String, activeGamePackage: String? = null) {
         val toRemove = _openWindows.value.filter { it.packageName == packageName }
         toRemove.forEach { win ->
             releaseVirtualDisplayForSession(win.id)
         }
         _openWindows.value = _openWindows.value.filterNot { it.packageName == packageName }
+
+        // If a native Taskbar freeform window was closed, move its task to background or close it and return focus to the active game
+        controllerScope.launch {
+            if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                toRemove.forEach { win ->
+                    if (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM) {
+                        backend.runShell("am force-stop $packageName 2>/dev/null || true")
+                    }
+                }
+            }
+            if (!activeGamePackage.isNullOrBlank()) {
+                runCatching {
+                    val launchIntent = context.packageManager.getLaunchIntentForPackage(activeGamePackage)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                    if (launchIntent != null) {
+                        context.startActivity(launchIntent)
+                    }
+                }
+            }
+        }
     }
 
     fun closeAllWindows() {
@@ -1348,7 +1378,43 @@ class ArenaRuntimeGraph private constructor(context: Context) {
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var cachedLibraryGamesMap: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var cachedProfilesMap: Map<String, com.example.data.ProfileEntity> = emptyMap()
+
     init {
+        bgScope.launch {
+            database.dao().observeVisibleGames().collect { games ->
+                cachedLibraryGamesMap = games.associate { it.packageName to it.title }
+            }
+        }
+        bgScope.launch {
+            database.dao().observeAllProfiles().collect { profiles ->
+                cachedProfilesMap = profiles.associateBy { it.packageName }
+            }
+        }
+        // Eco-friendly background game launch watcher:
+        // When AnyArena is in the background and no game is active, checks every 3.5s (only while screen is ON)
+        // whether a listed library game was launched from the launcher. If so, uses Shizuku to re-grant any
+        // missing permission in the background and immediately activates the game session and In-Game Sidebar!
+        bgScope.launch {
+            while (isActive) {
+                if (safetyNet.activeSessionPackage.value == null &&
+                    !safetyNet.isAnyArenaInForeground.value &&
+                    cachedLibraryGamesMap.isNotEmpty()
+                ) {
+                    safetyNet.checkAndAutoStartLibraryGameFromBackground(
+                        libraryGamesMap = cachedLibraryGamesMap,
+                        profilesMap = cachedProfilesMap,
+                        bootstrap = bootstrap
+                    )
+                }
+                delay(3_500L)
+            }
+        }
+
         backend.onBinderReadyCallback = {
             bgScope.launch {
                 val snap = preferences.getSnapshotImmediate()
@@ -1380,8 +1446,8 @@ class ArenaRuntimeGraph private constructor(context: Context) {
 
 /**
  * Foreground Service (specialUse) alive only while a game session is active (Part 1.1, 1.5 & Addendum 6.1).
- * Owns the in-game TYPE_APPLICATION_OVERLAY lifecycle via OverlayController, runs the 1-second session watcher,
- * and provides a one-tap "Restore display" notification action.
+ * Owns the in-game TYPE_APPLICATION_OVERLAY lifecycle via OverlayController, runs the session watcher,
+ * and stops itself immediately when no game session is active to save CPU, RAM, and battery.
  */
 class ArenaService : Service() {
 
@@ -1416,10 +1482,16 @@ class ArenaService : Service() {
         val graph = ArenaRuntimeGraph.get(applicationContext)
         watcherJob = serviceScope.launch {
             while (isActive) {
+                // Eco-friendly: if no game session is active in background, stop tracking and stop service immediately
+                if (graph.safetyNet.activeSessionPackage.value == null) {
+                    graph.sampler.stopFpsCounter()
+                    stopSelf()
+                    break
+                }
                 val openWinPkgs = graph.windows.openWindows.value.map { it.packageName }.toSet()
                 graph.safetyNet.checkForegroundAndEnforceGracePeriod(openWinPkgs)
-                val needsLiveMetrics = graph.overlayController.hudVisible.value ||
-                    graph.overlayController.isPanelOpen.value
+                val needsLiveMetrics = graph.safetyNet.isInGameOverlayVisible.value &&
+                    (graph.overlayController.hudVisible.value || graph.overlayController.isPanelOpen.value)
                 if (needsLiveMetrics) {
                     graph.sampler.sampleOnce()
                     val intervalSec = graph.overlayController.currentHudSampleIntervalSec().coerceIn(1, 2)

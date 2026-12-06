@@ -9,6 +9,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import android.view.WindowManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.runtime.LaunchedEffect
+import com.example.system.ArenaSfx
+import com.example.ui.components.arenaTapSound
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -44,7 +51,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        ArenaSfx.init(this)
         enableEdgeToEdge()
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        hideSystemBars()
         if (savedInstanceState == null && intent?.getStringExtra("open_profile_pkg").isNullOrBlank()) {
             viewModel.onAppLaunched()
         }
@@ -58,6 +70,20 @@ class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             com.example.ui.components.AppIconCache.trimCache()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    /** Immersive launcher: status bar and navigation bar stay hidden (swipe from an edge reveals them briefly). */
+    private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
         }
     }
 
@@ -120,6 +146,14 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
         viewModel.refreshPermissionsAndCapabilities()
     }
 
+    val appContext = LocalContext.current
+    LaunchedEffect(settings.soundEffectsEnabled, rootScreen) {
+        // Skip while the intro plays: settings may still hold defaults before DataStore has loaded.
+        if (rootScreen != ArenaRootScreen.INTRO_ANIMATION) {
+            ArenaSfx.setEnabled(appContext, settings.soundEffectsEnabled)
+        }
+    }
+
     val focusedGame = games.getOrNull(focusedIndex.coerceIn(0, (games.size - 1).coerceAtLeast(0)))
     val ambientAccent = focusedGame?.let {
         ArenaPaletteSeeds.SeedOptions[it.paletteIndex.coerceIn(0, ArenaPaletteSeeds.SeedOptions.lastIndex)]
@@ -135,12 +169,13 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
         cornerStep = settings.cornerStep,
         motionSpeed = settings.motionSpeed
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().arenaTapSound()) {
             when (rootScreen) {
                 ArenaRootScreen.INTRO_ANIMATION -> {
                     ColdStartIntroScreen(
                         launchAnimationEnabled = settings.launchAnimationEnabled,
                         reduceMotion = ArenaTheme.motion.reduceMotion,
+                        soundEnabled = ArenaSfx.isEnabled,
                         verificationStatusText = bootVerificationStatusText,
                         onFinished = { viewModel.onIntroAnimationComplete() }
                     )
@@ -171,7 +206,10 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                         allGamesUnfiltered = allGames,
                         installedCandidates = installedCandidates,
                         focusedIndex = focusedIndex,
-                        onFocusedIndexChange = { viewModel.setFocusedGameIndex(it) },
+                        onFocusedIndexChange = {
+                            if (it != focusedIndex) ArenaSfx.focus()
+                            viewModel.setFocusedGameIndex(it)
+                        },
                         settings = settings,
                         metrics = metrics,
                         snapshot = snapshot,
@@ -182,7 +220,10 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                         onOpenProfileSheet = { viewModel.openProfileSheet(it) },
                         onSaveProfile = { viewModel.saveProfile(it) },
                         onPickCustomCover = { pkg, uri -> viewModel.updateGameCustomCover(pkg, uri) },
-                        onPlayGame = { viewModel.launchGameWithProfile(it) },
+                        onPlayGame = {
+                            ArenaSfx.launch()
+                            viewModel.launchGameWithProfile(it)
+                        },
                         onRestoreNow = { viewModel.restoreDisplayAndSystemNow() },
                         onChangeViewMode = { mode ->
                             viewModel.viewModelScopeLaunchSettings { it.copy(viewMode = mode) }

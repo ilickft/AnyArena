@@ -448,6 +448,29 @@ class SafetyNetAndSessionEngine(
      * - Hides the handle on the launcher, in AnyArena itself, and in any non-library app.
      * - Removes it and restores display settings when the session ends after the 4s grace period.
      */
+    @Volatile
+    private var lastClosedWindowGraceUntilMs: Long = 0L
+
+    @Volatile
+    private var recentlyClosedWindowPackages: Set<String> = emptySet()
+
+    fun notifyFloatingWindowClosed(packageName: String) {
+        recentlyClosedWindowPackages = recentlyClosedWindowPackages + packageName
+        lastClosedWindowGraceUntilMs = System.currentTimeMillis() + 6_000L
+        outsideGameSinceMs = 0L
+        if (_activeSessionPackage.value != null && !_isAnyArenaInForeground.value) {
+            _isInGameOverlayVisible.value = true
+        }
+    }
+
+    /**
+     * Polls foreground package during an active session (Part 1.5 & Addendum 6.1):
+     * - The handle exists ONLY while a game from the library is the foreground app (active session),
+     *   and also while a floating window opened from that game is on top.
+     * - Keeps the sidebar handle visible immediately after closing a floating window while focus returns to the game.
+     * - Hides the handle on the launcher, in AnyArena itself, and in any non-library app.
+     * - Removes it and restores display settings when the session ends after the 4s grace period.
+     */
     suspend fun checkForegroundAndEnforceGracePeriod(openWindowPackages: Set<String> = emptySet()) {
         val activePkg = _activeSessionPackage.value
         if (activePkg == null) {
@@ -463,7 +486,13 @@ class SafetyNetAndSessionEngine(
             return
         }
 
-        val currentFg = detectForegroundPackage()
+        val now = System.currentTimeMillis()
+        val inPostWindowCloseGrace = now < lastClosedWindowGraceUntilMs
+        if (!inPostWindowCloseGrace && recentlyClosedWindowPackages.isNotEmpty()) {
+            recentlyClosedWindowPackages = emptySet()
+        }
+
+        val currentFg = detectForegroundPackage(openWindowPackages)
         if (currentFg == null) {
             // If UsageStats has no new event and AnyArena is not in the foreground, the launched game is active
             _isInGameOverlayVisible.value = true
@@ -480,21 +509,83 @@ class SafetyNetAndSessionEngine(
         val isGameOrHelperWindowOnTop =
             currentFg == activePkg ||
                 currentFg in openWindowPackages ||
+                (inPostWindowCloseGrace && currentFg in recentlyClosedWindowPackages) ||
                 currentFg == "com.android.systemui"
 
         if (isGameOrHelperWindowOnTop) {
             _isInGameOverlayVisible.value = true
             outsideGameSinceMs = 0L
+        } else if (inPostWindowCloseGrace) {
+            // Wait for focus to finish returning from the closed freeform window back to the game
+            _isInGameOverlayVisible.value = true
+            outsideGameSinceMs = 0L
         } else {
             // Hide immediately when on the launcher or in a non-session app (Addendum 6.1)
             _isInGameOverlayVisible.value = false
-            val now = System.currentTimeMillis()
             if (outsideGameSinceMs == 0L) {
                 outsideGameSinceMs = now
             } else if (now - outsideGameSinceMs >= 4_000L) {
                 restoreAllNow("Session ended (4s grace period)")
             }
         }
+    }
+
+    /**
+     * Ultra-lightweight eco-friendly background check when AnyArena is in the background and no game session
+     * is currently active:
+     * - If screen is off, returns immediately (zero work).
+     * - Checks if any library game (`visibleGames`) has come to the foreground (e.g. launched from home screen).
+     * - If a library game is detected in the foreground:
+     *   1. Uses Shizuku to silently re-grant any missing permission (e.g. SYSTEM_ALERT_WINDOW / GET_USAGE_STATS) in the background.
+     *   2. Starts the game session, applies the effective profile (Global by default), and attaches the In-Game Sidebar!
+     */
+    suspend fun checkAndAutoStartLibraryGameFromBackground(
+        libraryGamesMap: Map<String, String>,
+        profilesMap: Map<String, ProfileEntity>,
+        bootstrap: PermissionBootstrapAndProbes
+    ): Boolean {
+        if (_activeSessionPackage.value != null || _isAnyArenaInForeground.value || libraryGamesMap.isEmpty()) {
+            return false
+        }
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (pm != null && !pm.isInteractive) {
+            return false
+        }
+
+        // If Usage Access or Overlay permission was revoked while in background and Shizuku is active, restore silently
+        backend.refreshState()
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val missingOverlayOrUsage = !Settings.canDrawOverlays(context) ||
+                bootstrap.getMissingPermissions().any { it.id != PermissionItemId.SHIZUKU }
+            if (missingOverlayOrUsage) {
+                bootstrap.runAutoGrantWithShizuku(onlyMissing = true)
+            }
+        }
+
+        val currentFg = detectForegroundPackage() ?: return false
+        _currentForegroundPackage.value = currentFg
+        val gameTitle = libraryGamesMap[currentFg] ?: return false
+
+        // A listed library game was launched externally! Ensure permissions via Shizuku and start session + sidebar
+        if (backend.state.value == ShizukuConnectionState.READY_BOUND && !Settings.canDrawOverlays(context)) {
+            bootstrap.runAutoGrantWithShizuku(onlyMissing = true)
+        }
+
+        val global = profilesMap["__GLOBAL__"] ?: ProfileEntity(
+            packageName = "__GLOBAL__",
+            useGlobalDefaults = false,
+            resolutionPreset = "OFF",
+            hudEnabled = false
+        )
+        val specific = profilesMap[currentFg]
+        val effectiveProfile = if (specific == null || specific.useGlobalDefaults) {
+            global.copy(packageName = currentFg, useGlobalDefaults = true)
+        } else {
+            specific
+        }
+
+        startSessionAndApplyProfile(currentFg, gameTitle, effectiveProfile)
+        return true
     }
 
     fun readCurrentBrightness0to255(): Int {
@@ -527,22 +618,49 @@ class SafetyNetAndSessionEngine(
         context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
     }
 
-    private suspend fun detectForegroundPackage(): String? {
+    private suspend fun detectForegroundPackage(openWindowPackages: Set<String> = emptySet()): String? {
+        val activeGame = _activeSessionPackage.value
         // Fast path: in-process UsageStats query (<0.5ms, zero shell process spawn)
         val usagePkg = runCatching {
             val end = System.currentTimeMillis()
-            // Query recent 15s window first; if we have no cached foreground package yet, query 60s
-            val windowMs = if (_currentForegroundPackage.value != null) 15_000L else 60_000L
+            // Query 120s window so that if a freeform window was opened and then closed without a new RESUMED event
+            // for the underlying game, we still see the underlying game's RESUMED event and filter out closed freeform windows
+            val windowMs = if (activeGame != null) 180_000L else 20_000L
             val events = usageStatsManager.queryEvents(end - windowMs, end)
             val event = UsageEvents.Event()
             var lastPkg: String? = null
+            var lastNonClosedWinPkg: String? = null
+            val activeResumedPkgs = mutableSetOf<String>()
+
             while (events.hasNextEvent()) {
                 events.getNextEvent(event)
-                if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    lastPkg = event.packageName
+                when (event.eventType) {
+                    UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        val pkg = event.packageName
+                        if (!pkg.isNullOrBlank() && pkg != TaskbarFreeformTrampolineActivity::class.java.packageName) {
+                            lastPkg = pkg
+                            activeResumedPkgs.add(pkg)
+                            if (pkg !in recentlyClosedWindowPackages) {
+                                lastNonClosedWinPkg = pkg
+                            }
+                        }
+                    }
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.ACTIVITY_STOPPED -> {
+                        val pkg = event.packageName
+                        if (pkg != null && pkg in recentlyClosedWindowPackages) {
+                            activeResumedPkgs.remove(pkg)
+                        }
+                    }
                 }
             }
-            lastPkg ?: _currentForegroundPackage.value
+
+            when {
+                lastPkg != null && lastPkg !in recentlyClosedWindowPackages -> lastPkg
+                activeGame != null && activeGame in activeResumedPkgs -> activeGame
+                lastNonClosedWinPkg != null -> lastNonClosedWinPkg
+                else -> _currentForegroundPackage.value?.takeIf { it !in recentlyClosedWindowPackages } ?: activeGame
+            }
         }.getOrNull()
 
         if (!usagePkg.isNullOrBlank()) {

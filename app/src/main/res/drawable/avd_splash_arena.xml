@@ -8,23 +8,69 @@
             android:viewportWidth="108"
             android:viewportHeight="108">
             <path
-                android:name="arena_ring"
-                android:strokeColor="#FF22D3EE"
-                android:strokeWidth="5"
-                android:strokeLineCap="round"
-                android:trimPathEnd="1"
-                android:pathData="M41,73 A24,24 0 1,1 67,73" />
+                android:name="pad_fill"
+                android:fillColor="#FFFF5A2A"
+                android:fillAlpha="0"
+                android:pathData="M36,38 C30,38 27,42 25.5,50 L22.5,64 C21.8,68 24.5,71 28.5,71 C31.5,71 33.5,69.5 35,67 L38.5,61.5 C39.3,60.2 40.7,59.5 42.2,59.5 L65.8,59.5 C67.3,59.5 68.7,60.2 69.5,61.5 L73,67 C74.5,69.5 76.5,71 79.5,71 C83.5,71 86.2,68 85.5,64 L82.5,50 C81,42 78,38 72,38 Z" />
             <path
-                android:name="arena_chevron"
-                android:fillColor="#FFF8FAFC"
-                android:pathData="M54,28 L37,75 L44,75 L54,45 L64,75 L71,75 Z" />
+                android:name="pad_outline"
+                android:strokeColor="#FFFF2A55"
+                android:strokeWidth="2.4"
+                android:strokeLineCap="round"
+                android:strokeLineJoin="round"
+                android:trimPathEnd="1"
+                android:pathData="M36,38 C30,38 27,42 25.5,50 L22.5,64 C21.8,68 24.5,71 28.5,71 C31.5,71 33.5,69.5 35,67 L38.5,61.5 C39.3,60.2 40.7,59.5 42.2,59.5 L65.8,59.5 C67.3,59.5 68.7,60.2 69.5,61.5 L73,67 C74.5,69.5 76.5,71 79.5,71 C83.5,71 86.2,68 85.5,64 L82.5,50 C81,42 78,38 72,38 Z" />
+            <path
+                android:name="pad_details"
+                android:fillColor="#FF14060E"
+                android:fillAlpha="0"
+                android:pathData="M36.3,44 L39.7,44 L39.7,47.3 L43,47.3 L43,50.7 L39.7,50.7 L39.7,54 L36.3,54 L36.3,50.7 L33,50.7 L33,47.3 L36.3,47.3 Z M67.9,44.5 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z M72.4,49 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z M67.9,53.5 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z M63.4,49 a2.1,2.1 0 1,0 4.2,0 a2.1,2.1 0 1,0 -4.2,0 Z" />
+            <path
+                android:name="pad_bolt"
+                android:fillColor="#FFFFF4D6"
+                android:fillAlpha="0"
+                android:pathData="M56.5,40.5 L48.5,51.5 L53.3,51.5 L51,58.2 L60,47.5 L54.8,47.5 Z" />
         </vector>
     </aapt:attr>
-    <target android:name="arena_ring">
+    <target android:name="pad_outline">
         <aapt:attr name="android:animation">
             <objectAnimator
-                android:duration="450"
+                android:duration="520"
+                android:interpolator="@android:interpolator/fast_out_slow_in"
                 android:propertyName="trimPathEnd"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="pad_fill">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="220"
+                android:startOffset="380"
+                android:propertyName="fillAlpha"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="pad_details">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="160"
+                android:startOffset="520"
+                android:propertyName="fillAlpha"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+    <target android:name="pad_bolt">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="140"
+                android:startOffset="560"
+                android:propertyName="fillAlpha"
                 android:valueFrom="0"
                 android:valueTo="1"
                 android:valueType="floatType" />

@@ -1,4 +1,4 @@
-name: Build & Release Signed + Debug APK (v1.0.2)
+name: Build & Release Signed + Debug APK (v1.1.0)
 
 on:
   push:
@@ -12,18 +12,18 @@ on:
       release_tag:
         description: "Release tag to publish"
         required: false
-        default: "v1.0.2"
+        default: "v1.1.0"
 
 permissions:
   contents: write
 
 env:
-  APP_VERSION: "1.0.2"
-  RELEASE_TAG: "v1.0.2"
+  APP_VERSION: "1.1.0"
+  RELEASE_TAG: "v1.1.0"
 
 jobs:
   build-and-release:
-    name: Build Signed & Debug APK v1.0.2 & Publish Release
+    name: Build Signed & Debug APK v1.1.0 & Publish Release
     runs-on: ubuntu-latest
 
     steps:
@@ -91,7 +91,7 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x ./gradlew
 
-      - name: Build Debug & Signed Release APKs (v1.0.2)
+      - name: Build Debug & Signed Release APKs (v1.1.0)
         run: ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Collect & Verify Signed + Debug APKs
@@ -122,33 +122,35 @@ jobs:
       - name: Upload Signed & Debug APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: AnyArena-v1.0.2-APKs
+          name: AnyArena-v1.1.0-APKs
           path: |
-            release-artifacts/AnyArena-v1.0.2-signed-release.apk
-            release-artifacts/AnyArena-v1.0.2-debug.apk
+            release-artifacts/AnyArena-v1.1.0-signed-release.apk
+            release-artifacts/AnyArena-v1.1.0-debug.apk
             release-artifacts/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.0.2 (Signed & Debug APKs)
+      - name: Publish GitHub Release v1.1.0 (Signed & Debug APKs)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || env.RELEASE_TAG }}
-          name: "AnyArena v1.0.2"
+          name: "AnyArena v1.1.0"
           body: |
-            ## AnyArena v1.0.2 Release
+            ## AnyArena v1.1.0 Release
 
             ### Included APK Builds
-            - **`AnyArena-v1.0.2-signed-release.apk`** — Production signed release build (`versionCode 3`, `versionName 1.0.2`).
-            - **`AnyArena-v1.0.2-debug.apk`** — Debug build signed with the debug keystore (`versionCode 3`, `versionName 1.0.2`).
+            - **`AnyArena-v1.1.0-signed-release.apk`** — Production signed release build (`versionCode 5`, `versionName 1.1.0`).
+            - **`AnyArena-v1.1.0-debug.apk`** — Debug build signed with the debug keystore (`versionCode 5`, `versionName 1.1.0`).
             - **`SHA256SUMS.txt`** — SHA-256 checksums for both APK packages.
 
-            ### Highlights in v1.0.2
-            - **Background Boot Permission Verification**: Verifies all permissions in the background during the cold-start boot animation on every launch, and displays only the ungranted permissions on the Permissions Page.
-            - **Taskbar Style & Virtual Display Floating Windows**: Dedicated per-window `TYPE_APPLICATION_OVERLAY` hosting for native Taskbar Freeform mode (slim non-blocking top pill) and Virtual Display container (`DisplayManager.createVirtualDisplay` + live `TextureView`).
-            - **Ultra-Low Resource Footprint**: Demand-only hardware telemetry sampling, on-demand Choreographer FPS tracking tied strictly to active HUD overlay visibility, zero-shell `UsageStatsManager` foreground detection fast path, and bounded LRU icon cache.
+            ### Highlights in v1.1.0
+            - **New identity**: gaming-style gamepad + turbo-bolt app icon and animated splash.
+            - **Thriller boot sequence**: lightning strike, neon gamepad draw-on, glitched wordmark with a synced, synthesised soundtrack (tap to skip).
+            - **Sound effects**: tap, carousel focus, game launch and sidebar open/close sounds (toggle in Settings > Appearance).
+            - **Immersive launcher**: status bar and navigation bar are hidden on the launcher.
+            - **Sidebar ignores the notch**: the in-game edge handle now sits at the true screen edge, like built-in game bars.
           files: |
-            release-artifacts/AnyArena-v1.0.2-signed-release.apk
-            release-artifacts/AnyArena-v1.0.2-debug.apk
+            release-artifacts/AnyArena-v1.1.0-signed-release.apk
+            release-artifacts/AnyArena-v1.1.0-debug.apk
             release-artifacts/SHA256SUMS.txt
           draft: false
           prerelease: false
