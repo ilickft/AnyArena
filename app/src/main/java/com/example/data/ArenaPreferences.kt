@@ -61,6 +61,14 @@ data class ArenaAppSettings(
     val defaultWindowPresetName: String = "PORTRAIT_PANEL",
     val showTaskbarControlPill: Boolean = true,
     val ownHeaderMode: OwnHeaderMode = OwnHeaderMode.AUTO,
+    /** Bit set = that launcher stat is hidden (see HomeStat). Hidden stats are not polled. */
+    val homeStatsHiddenMask: Int = 0,
+    /** Xiaomi-style "Always show": toolbox handle over every non-game app and the home screen. */
+    val alwaysOnSidebarEnabled: Boolean = false,
+    /** Show the dedicated video toolbox while a streaming app is on screen. */
+    val alwaysOnVideoToolbox: Boolean = true,
+    /** Comma separated package list of streaming apps; null = built-in defaults (only those installed). */
+    val videoAppsCsv: String? = null,
     val taskbarFreeformHackEnabled: Boolean = true,
     val maxFloatingWindows: Int = 3,
     val closeWindowsOnSessionEnd: Boolean = false,
@@ -118,6 +126,10 @@ class ArenaPreferences(private val context: Context) {
         val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset_v2")
         val SHOW_TASKBAR_PILL = booleanPreferencesKey("show_taskbar_pill")
         val OWN_HEADER_MODE = stringPreferencesKey("own_header_mode")
+        val HOME_STATS_HIDDEN = intPreferencesKey("home_stats_hidden_mask")
+        val ALWAYS_ON_SIDEBAR = booleanPreferencesKey("always_on_sidebar")
+        val ALWAYS_ON_VIDEO_TOOLBOX = booleanPreferencesKey("always_on_video_toolbox")
+        val VIDEO_APPS = stringPreferencesKey("video_apps_csv")
         val TASKBAR_FREEFORM_HACK = booleanPreferencesKey("taskbar_freeform_hack")
         val MAX_WINDOWS = intPreferencesKey("max_windows")
         val CLOSE_WIN_ON_END = booleanPreferencesKey("close_win_on_end")
@@ -169,6 +181,10 @@ class ArenaPreferences(private val context: Context) {
             }.getOrDefault(FloatingWindowMode.TASKBAR_FREEFORM),
             defaultWindowPresetName = prefs[Keys.DEFAULT_WINDOW_PRESET] ?: "PORTRAIT_PANEL",
             showTaskbarControlPill = prefs[Keys.SHOW_TASKBAR_PILL] ?: true,
+            alwaysOnSidebarEnabled = prefs[Keys.ALWAYS_ON_SIDEBAR] ?: false,
+            alwaysOnVideoToolbox = prefs[Keys.ALWAYS_ON_VIDEO_TOOLBOX] ?: true,
+            videoAppsCsv = prefs[Keys.VIDEO_APPS],
+            homeStatsHiddenMask = prefs[Keys.HOME_STATS_HIDDEN] ?: 0,
             ownHeaderMode = runCatching { OwnHeaderMode.valueOf(prefs[Keys.OWN_HEADER_MODE] ?: "AUTO") }.getOrDefault(OwnHeaderMode.AUTO),
             taskbarFreeformHackEnabled = prefs[Keys.TASKBAR_FREEFORM_HACK] ?: true,
             maxFloatingWindows = prefs[Keys.MAX_WINDOWS] ?: 3,
@@ -258,6 +274,11 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.DEFAULT_WINDOW_PRESET] = updated.defaultWindowPresetName
             prefs[Keys.SHOW_TASKBAR_PILL] = updated.showTaskbarControlPill
             prefs[Keys.OWN_HEADER_MODE] = updated.ownHeaderMode.name
+            prefs[Keys.HOME_STATS_HIDDEN] = updated.homeStatsHiddenMask
+            prefs[Keys.ALWAYS_ON_SIDEBAR] = updated.alwaysOnSidebarEnabled
+            prefs[Keys.ALWAYS_ON_VIDEO_TOOLBOX] = updated.alwaysOnVideoToolbox
+            val videoCsv = updated.videoAppsCsv
+            if (videoCsv == null) prefs.remove(Keys.VIDEO_APPS) else prefs[Keys.VIDEO_APPS] = videoCsv
             prefs[Keys.TASKBAR_FREEFORM_HACK] = updated.taskbarFreeformHackEnabled
             prefs[Keys.MAX_WINDOWS] = updated.maxFloatingWindows
             prefs[Keys.CLOSE_WIN_ON_END] = updated.closeWindowsOnSessionEnd

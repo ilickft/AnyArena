@@ -12,8 +12,8 @@ android {
     applicationId = "com.anyarena.app"
     minSdk = 30
     targetSdk = 36
-    versionCode = 8
-    versionName = "1.1.3"
+    versionCode = 10
+    versionName = "1.2.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

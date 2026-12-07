@@ -14,7 +14,14 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.example.system.ArenaSfx
+import com.example.system.VideoApps
+import com.example.system.AlwaysOnService
+import com.example.ui.screens.LauncherMode
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.ui.components.arenaTapSound
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
@@ -147,6 +154,19 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
     }
 
     val appContext = LocalContext.current
+    var launcherMode by rememberSaveable { mutableStateOf(LauncherMode.GAME) }
+    var showVideoAppsDialog by remember { mutableStateOf(false) }
+    val videoApps = remember(settings.videoAppsCsv, installedCandidates) {
+        VideoApps.resolveItems(appContext, settings.videoAppsCsv)
+    }
+    LaunchedEffect(settings.alwaysOnSidebarEnabled, rootScreen) {
+        if (rootScreen == ArenaRootScreen.INTRO_ANIMATION) return@LaunchedEffect
+        if (settings.alwaysOnSidebarEnabled) {
+            AlwaysOnService.start(appContext)
+        } else {
+            AlwaysOnService.stop(appContext)
+        }
+    }
     LaunchedEffect(settings.soundEffectsEnabled, rootScreen) {
         // Skip while the intro plays: settings may still hold defaults before DataStore has loaded.
         if (rootScreen != ArenaRootScreen.INTRO_ANIMATION) {
@@ -252,7 +272,34 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                         lastMemoryReport = lastMemoryReport,
                         onRunMemoryBoost = { viewModel.runMemoryBoostNow() },
                         onRunLatencyProbe = { viewModel.runLatencyProbeNow(it) },
-                        onOpenSettings = { viewModel.openSettings() }
+                        onOpenSettings = { viewModel.openSettings() },
+                        launcherMode = launcherMode,
+                        onLauncherModeChange = {
+                            if (it != launcherMode) ArenaSfx.panelOpen()
+                            launcherMode = it
+                        },
+                        videoApps = videoApps,
+                        onOpenVideoApp = { app ->
+                            ArenaSfx.launch()
+                            VideoApps.launch(appContext, app.packageName)
+                        },
+                        onRemoveVideoApp = { app ->
+                            viewModel.viewModelScopeLaunchSettings {
+                                it.copy(videoAppsCsv = VideoApps.toggled(appContext, it.videoAppsCsv, app.packageName, false))
+                            }
+                        },
+                        showVideoAppsDialog = showVideoAppsDialog,
+                        onShowVideoAppsDialog = { showVideoAppsDialog = it },
+                        hiddenStatsMask = settings.homeStatsHiddenMask,
+                        onToggleStat = { bit ->
+                            ArenaSfx.tap()
+                            viewModel.viewModelScopeLaunchSettings { it.copy(homeStatsHiddenMask = it.homeStatsHiddenMask xor bit) }
+                        },
+                        onToggleVideoApp = { app, include ->
+                            viewModel.viewModelScopeLaunchSettings {
+                                it.copy(videoAppsCsv = VideoApps.toggled(appContext, it.videoAppsCsv, app.packageName, include))
+                            }
+                        }
                     )
                 }
 

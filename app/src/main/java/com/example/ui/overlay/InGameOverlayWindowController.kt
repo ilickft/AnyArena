@@ -65,7 +65,7 @@ import kotlin.math.roundToInt
  * Self-contained LifecycleOwner + ViewModelStoreOwner + SavedStateRegistryOwner
  * for real TYPE_APPLICATION_OVERLAY Compose windows owned by ArenaService / OverlayController.
  */
-private class OverlayComposeLifecycleOwner : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
+internal class OverlayComposeLifecycleOwner : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val store = ViewModelStore()
     private val savedStateController = SavedStateRegistryController.create(this)
@@ -288,6 +288,11 @@ class InGameOverlayWindowController(
                     syncFloatingWindowOverlays()
                 }
             }
+            launch {
+                safetyNet.isAlwaysOnVisible.collect {
+                    syncFloatingWindowOverlays()
+                }
+            }
         }
     }
 
@@ -439,6 +444,11 @@ class InGameOverlayWindowController(
 
     private fun ensureOverlaysAttachedAndVisible() {
         if (!Settings.canDrawOverlays(context)) return
+        if (safetyNet.activeSessionPackage.value == null) {
+            // No game session: the always-on sidebar owns the handle; only floating window chrome is synced here.
+            syncFloatingWindowOverlays()
+            return
+        }
         if (_activeProfile.value.sidebarEnabled) {
             ensureHandleWindowAttached()
             handleWindowView?.visibility = if (_isPanelOpen.value) View.GONE else View.VISIBLE
@@ -510,9 +520,10 @@ class InGameOverlayWindowController(
      *   `lp.height = win.boundsHeight`) hosts the live `TextureView` bound to `VirtualDisplay`.
      */
     private fun syncFloatingWindowOverlays() {
-        val visibleInGame = safetyNet.isInGameOverlayVisible.value &&
-            safetyNet.activeSessionPackage.value != null &&
-            Settings.canDrawOverlays(context)
+        val visibleInGame = (
+            (safetyNet.isInGameOverlayVisible.value && safetyNet.activeSessionPackage.value != null) ||
+                safetyNet.isAlwaysOnVisible.value
+            ) && Settings.canDrawOverlays(context)
         if (!visibleInGame) {
             removeAllFloatingWindowOverlays()
             return
@@ -1218,6 +1229,7 @@ class InGameOverlayWindowController(
             scanHelperAppsInBackground()
         }
         ArenaSfx.init(context)
+        ioScope.launch { capture.refreshRecordingState() }
         ArenaSfx.panelOpen()
         _isPanelOpen.value = true
         handleWindowView?.visibility = View.GONE

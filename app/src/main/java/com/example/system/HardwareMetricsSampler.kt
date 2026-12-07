@@ -19,6 +19,20 @@ import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 
+/** Bit flags for the launcher stats (a set bit in the hidden mask means: hidden and not polled). */
+object HomeStat {
+    const val CPU = 1
+    const val GPU = 2
+    const val RAM = 4
+    const val ROM = 8
+    const val TEMP = 16
+    const val BATTERY = 32
+    const val WIFI = 64
+    const val ALL = 127
+
+    fun enabledMask(hiddenMask: Int): Int = ALL and hiddenMask.inv()
+}
+
 data class LiveHardwareMetrics(
     val cpuPercent: Int? = null,
     val cpuReason: String? = null,
@@ -116,18 +130,30 @@ class HardwareMetricsSampler(
         }
     }
 
-    suspend fun sampleOnce() = withContext(Dispatchers.IO) {
+    /**
+     * Samples only the stats whose bit is set in [enabledMask] (see [HomeStat]); everything else is skipped
+     * entirely (no sysfs reads, no broadcasts) and keeps its previous value.
+     */
+    suspend fun sampleOnce(enabledMask: Int = HomeStat.ALL) = withContext(Dispatchers.IO) {
+        if (enabledMask and HomeStat.ALL == 0) return@withContext
         val nowMs = SystemClock.elapsedRealtime()
+        val prev = _metrics.value
+        fun on(bit: Int) = (enabledMask and bit) != 0
 
         // 1. RAM via cached ActivityManager & reusable MemoryInfo
-        activityManager.getMemoryInfo(reusableMemInfo)
-        val totalMb = (reusableMemInfo.totalMem / (1024 * 1024)).coerceAtLeast(1)
-        val availMb = reusableMemInfo.availMem / (1024 * 1024)
-        val usedMb = (totalMb - availMb).coerceAtLeast(0)
-        val ramPct = ((usedMb * 100) / totalMb).toInt().coerceIn(0, 100)
+        var totalMb = prev.ramTotalMb
+        var usedMb = prev.ramUsedMb
+        var ramPct = prev.ramPercent
+        if (on(HomeStat.RAM)) {
+            activityManager.getMemoryInfo(reusableMemInfo)
+            totalMb = (reusableMemInfo.totalMem / (1024 * 1024)).coerceAtLeast(1)
+            val availMb = reusableMemInfo.availMem / (1024 * 1024)
+            usedMb = (totalMb - availMb).coerceAtLeast(0)
+            ramPct = ((usedMb * 100) / totalMb).toInt().coerceIn(0, 100)
+        }
 
         // 2. Storage via StatFs (cached for 30s to avoid redundant filesystem stat calls)
-        if (nowMs - lastStorageSampleMs >= 30_000L || lastStorageSampleMs == 0L) {
+        if (on(HomeStat.ROM) && (nowMs - lastStorageSampleMs >= 30_000L || lastStorageSampleMs == 0L)) {
             runCatching {
                 val statFs = StatFs(Environment.getDataDirectory().path)
                 val totalBytes = statFs.totalBytes.coerceAtLeast(1L)
@@ -140,55 +166,66 @@ class HardwareMetricsSampler(
         }
 
         // 3. Battery & Temperature via Sticky Broadcast + cached BatteryManager
-        val batteryIntent = context.registerReceiver(null, batteryFilter)
-        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 0
-        val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
-        val tempCelsius = if (tempTenths > 0) tempTenths / 10f else null
+        var batteryPct = prev.batteryPercent
+        var tempCelsius = prev.temperatureCelsius
+        var batteryTimeText = prev.batteryTimeLeftText
+        if (on(HomeStat.TEMP) || on(HomeStat.BATTERY)) {
+            val batteryIntent = context.registerReceiver(null, batteryFilter)
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            batteryPct = if (level >= 0 && scale > 0) (level * 100) / scale else 0
+            val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+            tempCelsius = if (tempTenths > 0) tempTenths / 10f else null
 
-        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-        val batteryTimeText = if (isCharging) {
-            val chargeTimeRemainingMs = runCatching { batteryManager.computeChargeTimeRemaining() }.getOrDefault(-1L)
-            if (chargeTimeRemainingMs > 0) {
-                val mins = (chargeTimeRemainingMs / 60000L).toInt()
-                "+${mins / 60}h ${mins % 60}m"
-            } else {
-                "${batteryPct}% CHG"
-            }
-        } else {
-            val currentNowUa = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
-            val chargeCounterUah = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
-            if (currentNowUa < -50_000 && chargeCounterUah > 0) {
-                val hoursFloat = chargeCounterUah.toFloat() / kotlin.math.abs(currentNowUa.toFloat())
-                val totalMins = (hoursFloat * 60f).toInt().coerceIn(1, 2400)
-                "${totalMins / 60}h ${totalMins % 60}m"
-            } else {
-                "${batteryPct}%"
+            if (on(HomeStat.BATTERY)) {
+                val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+                batteryTimeText = if (isCharging) {
+                    val chargeTimeRemainingMs = runCatching { batteryManager.computeChargeTimeRemaining() }.getOrDefault(-1L)
+                    if (chargeTimeRemainingMs > 0) {
+                        val mins = (chargeTimeRemainingMs / 60000L).toInt()
+                        "+${mins / 60}h ${mins % 60}m"
+                    } else {
+                        "${batteryPct}% CHG"
+                    }
+                } else {
+                    val currentNowUa = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+                    val chargeCounterUah = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+                    if (currentNowUa < -50_000 && chargeCounterUah > 0) {
+                        val hoursFloat = chargeCounterUah.toFloat() / kotlin.math.abs(currentNowUa.toFloat())
+                        val totalMins = (hoursFloat * 60f).toInt().coerceIn(1, 2400)
+                        "${totalMins / 60}h ${totalMins % 60}m"
+                    } else {
+                        "${batteryPct}%"
+                    }
+                }
             }
         }
 
         // 4. Wi-Fi RSSI via cached WifiManager
-        val rssi = runCatching {
-            @Suppress("DEPRECATION")
-            val info = wifiManager.connectionInfo
-            if (info != null && info.networkId != -1 && info.rssi > -127) info.rssi else null
-        }.getOrNull()
-        val bars = if (rssi != null) {
-            when {
-                rssi >= -55 -> 4
-                rssi >= -67 -> 3
-                rssi >= -78 -> 2
-                else -> 1
-            }
-        } else 0
+        var rssi = prev.wifiRssiDbm
+        var bars = prev.wifiBars
+        if (on(HomeStat.WIFI)) {
+            rssi = runCatching {
+                @Suppress("DEPRECATION")
+                val info = wifiManager.connectionInfo
+                if (info != null && info.networkId != -1 && info.rssi > -127) info.rssi else null
+            }.getOrNull()
+            bars = if (rssi != null) {
+                when {
+                    rssi >= -55 -> 4
+                    rssi >= -67 -> 3
+                    rssi >= -78 -> 2
+                    else -> 1
+                }
+            } else 0
+        }
 
         // 5. CPU % via cached sysfs nodes (zero shell spawn per core)
-        val (cpuPct, cpuWhy) = sampleCpuLoadFast()
+        val (cpuPct, cpuWhy) = if (on(HomeStat.CPU)) sampleCpuLoadFast() else (prev.cpuPercent to prev.cpuReason)
 
         // 6. GPU % via cached sysfs nodes (zero shell spawn per tick)
-        val (gpuPct, gpuWhy) = sampleGpuLoadFast()
+        val (gpuPct, gpuWhy) = if (on(HomeStat.GPU)) sampleGpuLoadFast() else (prev.gpuPercent to prev.gpuReason)
 
         _metrics.value = _metrics.value.copy(
             cpuPercent = cpuPct,

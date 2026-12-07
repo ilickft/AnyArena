@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -117,6 +118,17 @@ import com.example.ui.components.GlassDropdownToggleItem
 import com.example.ui.components.GlassInsetDivider
 import com.example.ui.components.GlassPanel
 import com.example.ui.theme.ArenaTheme
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.ui.input.pointer.pointerInput
+import com.example.system.VideoAppItem
+import com.example.system.HomeStat
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 
@@ -174,7 +186,17 @@ fun ArenaHomeScreen(
     lastMemoryReport: MemoryBoostReport?,
     onRunMemoryBoost: () -> Unit,
     onRunLatencyProbe: (String) -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    launcherMode: LauncherMode = LauncherMode.GAME,
+    onLauncherModeChange: (LauncherMode) -> Unit = {},
+    videoApps: List<VideoAppItem> = emptyList(),
+    onOpenVideoApp: (VideoAppItem) -> Unit = {},
+    onRemoveVideoApp: (VideoAppItem) -> Unit = {},
+    showVideoAppsDialog: Boolean = false,
+    onShowVideoAppsDialog: (Boolean) -> Unit = {},
+    onToggleVideoApp: (InstalledAppCandidate, Boolean) -> Unit = { _, _ -> },
+    hiddenStatsMask: Int = 0,
+    onToggleStat: (Int) -> Unit = {}
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
@@ -190,7 +212,8 @@ fun ArenaHomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            // Ignore the camera cutout: the launcher draws edge to edge (system bars are hidden anyway).
+            .windowInsetsPadding(WindowInsets.systemBars)
             .testTag("arena_home_screen")
     ) {
         Column(
@@ -214,31 +237,44 @@ fun ArenaHomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    if (launcherMode == LauncherMode.VIDEO) {
+                        VideoHubHeaderTitle(appCount = videoApps.size)
+                    } else {
                     // Left: Compact Ring or Bar Gauges for CPU, GPU, RAM, Storage
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(dimens.xs)
                     ) {
-                        ArenaCompactGauge(
-                            label = stringResource(R.string.gauge_cpu),
-                            percent = metrics.cpuPercent,
-                            useBarStyle = settings.gaugeBarStyle
-                        )
-                        ArenaCompactGauge(
-                            label = stringResource(R.string.gauge_gpu),
-                            percent = metrics.gpuPercent,
-                            useBarStyle = settings.gaugeBarStyle
-                        )
-                        ArenaCompactGauge(
-                            label = stringResource(R.string.gauge_ram),
-                            percent = metrics.ramPercent,
-                            useBarStyle = settings.gaugeBarStyle
-                        )
-                        ArenaCompactGauge(
-                            label = stringResource(R.string.gauge_storage),
-                            percent = metrics.storagePercentUsed,
-                            useBarStyle = settings.gaugeBarStyle
-                        )
+                        StatToggle(bit = HomeStat.CPU, hiddenMask = hiddenStatsMask, label = stringResource(R.string.gauge_cpu), onToggle = onToggleStat) {
+                            ArenaCompactGauge(
+                                label = stringResource(R.string.gauge_cpu),
+                                percent = metrics.cpuPercent,
+                                useBarStyle = settings.gaugeBarStyle
+                            )
+                        }
+                        StatToggle(bit = HomeStat.GPU, hiddenMask = hiddenStatsMask, label = stringResource(R.string.gauge_gpu), onToggle = onToggleStat) {
+                            ArenaCompactGauge(
+                                label = stringResource(R.string.gauge_gpu),
+                                percent = metrics.gpuPercent,
+                                useBarStyle = settings.gaugeBarStyle
+                            )
+                        }
+                        StatToggle(bit = HomeStat.RAM, hiddenMask = hiddenStatsMask, label = stringResource(R.string.gauge_ram), onToggle = onToggleStat) {
+                            ArenaCompactGauge(
+                                label = stringResource(R.string.gauge_ram),
+                                percent = metrics.ramPercent,
+                                useBarStyle = settings.gaugeBarStyle
+                            )
+                        }
+                        StatToggle(bit = HomeStat.ROM, hiddenMask = hiddenStatsMask, label = stringResource(R.string.gauge_storage), onToggle = onToggleStat) {
+                            ArenaCompactGauge(
+                                label = stringResource(R.string.gauge_storage),
+                                percent = metrics.storagePercentUsed,
+                                useBarStyle = settings.gaugeBarStyle
+                            )
+                        }
+                    }
+
                     }
 
                     // Centre: Temperature, Battery time, Wi-Fi as plain text with small icons
@@ -247,6 +283,12 @@ fun ArenaHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(dimens.md)
                     ) {
                         Row(
+                            modifier = Modifier
+                                .clip(ArenaTheme.shapes.pillShape)
+                                .clickable { onToggleStat(HomeStat.TEMP) }
+                                .alpha(if (hiddenStatsMask and HomeStat.TEMP != 0) 0.45f else 1f)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("stat_toggle_thermostat"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -257,7 +299,7 @@ fun ArenaHomeScreen(
                                 modifier = Modifier.size(dimens.iconSm)
                             )
                             Text(
-                                text = metrics.temperatureCelsius?.let {
+                                text = if (hiddenStatsMask and HomeStat.TEMP != 0) "off" else metrics.temperatureCelsius?.let {
                                     String.format(java.util.Locale.US, "%.1f°C", it)
                                 } ?: stringResource(R.string.metric_unavailable),
                                 style = MaterialTheme.typography.labelMedium,
@@ -266,6 +308,12 @@ fun ArenaHomeScreen(
                         }
 
                         Row(
+                            modifier = Modifier
+                                .clip(ArenaTheme.shapes.pillShape)
+                                .clickable { onToggleStat(HomeStat.BATTERY) }
+                                .alpha(if (hiddenStatsMask and HomeStat.BATTERY != 0) 0.45f else 1f)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("stat_toggle_batterychargingfull"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -276,13 +324,19 @@ fun ArenaHomeScreen(
                                 modifier = Modifier.size(dimens.iconSm)
                             )
                             Text(
-                                text = metrics.batteryTimeLeftText,
+                                text = if (hiddenStatsMask and HomeStat.BATTERY != 0) "off" else metrics.batteryTimeLeftText,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textPrimary
                             )
                         }
 
                         Row(
+                            modifier = Modifier
+                                .clip(ArenaTheme.shapes.pillShape)
+                                .clickable { onToggleStat(HomeStat.WIFI) }
+                                .alpha(if (hiddenStatsMask and HomeStat.WIFI != 0) 0.45f else 1f)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("stat_toggle_wifi"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -293,7 +347,7 @@ fun ArenaHomeScreen(
                                 modifier = Modifier.size(dimens.iconSm)
                             )
                             Text(
-                                text = metrics.wifiRssiDbm?.let { "${it}dBm" } ?: "Offline",
+                                text = if (hiddenStatsMask and HomeStat.WIFI != 0) "off" else metrics.wifiRssiDbm?.let { "${it}dBm" } ?: "Offline",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.textPrimary
                             )
@@ -475,9 +529,15 @@ fun ArenaHomeScreen(
                         }
 
                         // Icon-only Add (+) button next to Settings ONLY after games are added (Addendum 4.2 & 4.3)
-                        if (games.isNotEmpty()) {
+                        if (games.isNotEmpty() || launcherMode == LauncherMode.VIDEO) {
                             IconButton(
-                                onClick = { onOpenAddGamesDialog(true) },
+                                onClick = {
+                                    if (launcherMode == LauncherMode.VIDEO) {
+                                        onShowVideoAppsDialog(true)
+                                    } else {
+                                        onOpenAddGamesDialog(true)
+                                    }
+                                },
                                 modifier = Modifier
                                     .clip(ArenaTheme.shapes.pillShape)
                                     .background(colors.surfaceElevated)
@@ -517,10 +577,48 @@ fun ArenaHomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
+                    .weight(1f)
+                    .pointerInput(launcherMode) {
+                        var total = 0f
+                        val threshold = 72.dp.toPx()
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onVerticalDrag = { _, dy -> total += dy },
+                            onDragEnd = {
+                                if (launcherMode == LauncherMode.GAME && total < -threshold) {
+                                    onLauncherModeChange(LauncherMode.VIDEO)
+                                } else if (launcherMode == LauncherMode.VIDEO && total > threshold) {
+                                    onLauncherModeChange(LauncherMode.GAME)
+                                }
+                            }
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
-                if (games.isEmpty()) {
+                AnimatedContent(
+                    targetState = launcherMode,
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                    transitionSpec = {
+                        // Swipe up: games slide away upwards while video slides in from below (and the reverse).
+                        if (targetState == LauncherMode.VIDEO) {
+                            (slideInVertically(tween(420)) { it / 2 } + fadeIn(tween(420))) togetherWith
+                                (slideOutVertically(tween(420)) { -it / 2 } + fadeOut(tween(260)))
+                        } else {
+                            (slideInVertically(tween(420)) { -it / 2 } + fadeIn(tween(420))) togetherWith
+                                (slideOutVertically(tween(420)) { it / 2 } + fadeOut(tween(260)))
+                        }
+                    },
+                    label = "launcher_mode"
+                ) { mode ->
+                if (mode == LauncherMode.VIDEO) {
+                    VideoHubCarousel(
+                        apps = videoApps,
+                        onOpenApp = onOpenVideoApp,
+                        onRemoveApp = onRemoveVideoApp,
+                        onAddApps = { onShowVideoAppsDialog(true) }
+                    )
+                } else if (games.isEmpty()) {
                     EmptyAddGamesCenteredCard(
                         onClick = { onOpenAddGamesDialog(true) }
                     )
@@ -580,6 +678,35 @@ fun ArenaHomeScreen(
                         }
                     }
                 }
+                }
+
+                // Mode switch hint / button (also reachable with a vertical swipe)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .clip(ArenaTheme.shapes.pillShape)
+                        .clickable {
+                            onLauncherModeChange(
+                                if (launcherMode == LauncherMode.GAME) LauncherMode.VIDEO else LauncherMode.GAME
+                            )
+                        }
+                        .padding(horizontal = dimens.sm, vertical = 2.dp)
+                        .testTag("launcher_mode_switch"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (launcherMode == LauncherMode.GAME) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(dimens.iconSm)
+                    )
+                    Text(
+                        text = if (launcherMode == LauncherMode.GAME) "Video Hub" else "Games",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
             }
         }
 
@@ -615,6 +742,15 @@ fun ArenaHomeScreen(
             )
         }
 
+        if (showVideoAppsDialog) {
+            VideoAppsPickerModal(
+                candidates = installedCandidates,
+                selectedPackages = videoApps.map { it.packageName }.toSet(),
+                onToggle = onToggleVideoApp,
+                onDismiss = { onShowVideoAppsDialog(false) }
+            )
+        }
+
         // 5. TOOLBOX & STATS MODAL DIALOG
         if (showToolsDialog) {
             ArenaToolboxModal(
@@ -633,6 +769,38 @@ fun ArenaHomeScreen(
                 onRunLatencyProbe = onRunLatencyProbe,
                 onDismiss = { onOpenToolsDialog(false) }
             )
+        }
+    }
+}
+
+/** Tap-to-hide wrapper for a launcher stat: hidden stats show a dim "off" label and are not polled. */
+@Composable
+private fun StatToggle(
+    bit: Int,
+    hiddenMask: Int,
+    label: String,
+    onToggle: (Int) -> Unit,
+    content: @Composable () -> Unit
+) {
+    val colors = ArenaTheme.colors
+    val dimens = ArenaTheme.dimens
+    val hidden = (hiddenMask and bit) != 0
+    Box(
+        modifier = Modifier
+            .clip(ArenaTheme.shapes.pillShape)
+            .clickable { onToggle(bit) }
+            .testTag("stat_toggle_$bit"),
+        contentAlignment = Alignment.Center
+    ) {
+        if (hidden) {
+            Text(
+                text = "$label off",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.textSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.padding(horizontal = dimens.sm, vertical = dimens.sm)
+            )
+        } else {
+            content()
         }
     }
 }

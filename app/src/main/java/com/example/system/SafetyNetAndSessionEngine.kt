@@ -28,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -64,6 +65,21 @@ class SafetyNetAndSessionEngine(
      */
     private val _isInGameOverlayVisible = MutableStateFlow(false)
     val isInGameOverlayVisible: StateFlow<Boolean> = _isInGameOverlayVisible.asStateFlow()
+
+    /** True while the always-on sidebar (non-game apps) is showing; lets floating window chrome work outside games. */
+    private val _isAlwaysOnVisible = MutableStateFlow(false)
+    val isAlwaysOnVisible: StateFlow<Boolean> = _isAlwaysOnVisible.asStateFlow()
+
+    fun setAlwaysOnVisible(visible: Boolean) {
+        _isAlwaysOnVisible.value = visible
+    }
+
+    /** Foreground package without touching session state (used by the always-on sidebar). */
+    suspend fun peekForegroundPackage(): String? {
+        val pkg = detectForegroundPackage()
+        if (pkg != null) _currentForegroundPackage.value = pkg
+        return pkg
+    }
 
     private val _currentForegroundPackage = MutableStateFlow<String?>(null)
     val currentForegroundPackage: StateFlow<String?> = _currentForegroundPackage.asStateFlow()
@@ -795,6 +811,9 @@ class SafetyBootReceiver : BroadcastReceiver() {
                         graph.bootstrap.runAutoGrantWithShizuku()
                     } else if (action == Intent.ACTION_BOOT_COMPLETED) {
                         postShizukuBootNotification(context)
+                    }
+                    if (runCatching { graph.preferences.settingsFlow.first().alwaysOnSidebarEnabled }.getOrDefault(false)) {
+                        AlwaysOnService.start(context.applicationContext)
                     }
                 } finally {
                     pendingResult.finish()

@@ -549,6 +549,21 @@ fun ArenaSettingsScreen(
                         )
                         GlassInsetDivider()
 
+                        GlassDropdownToggleItem(
+                            title = "Always-on Sidebar",
+                            subtitle = "Xiaomi-style toolbox handle over every non-game app and the home screen: quick tools plus a rail of floating-window apps.",
+                            checked = settings.alwaysOnSidebarEnabled,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(alwaysOnSidebarEnabled = on) } }
+                        )
+                        GlassInsetDivider()
+                        GlassDropdownToggleItem(
+                            title = "Video Toolbox for Streaming Apps",
+                            subtitle = "Record, screenshot, cast, screen-off audio and sound effects while YouTube, Spotify and your Video Hub apps are open.",
+                            checked = settings.alwaysOnVideoToolbox,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(alwaysOnVideoToolbox = on) } }
+                        )
+                        GlassInsetDivider()
+
                         GlassDropdownSelectRow(
                             title = "Sidebar Screen Edge",
                             selectedValue = settings.sidebarRightSide,
@@ -826,7 +841,7 @@ fun ArenaSettingsScreen(
                                 .padding(horizontal = dimens.lg, vertical = dimens.sm),
                             verticalArrangement = Arrangement.spacedBy(dimens.xs)
                         ) {
-                            Text("Capture Output Folder", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+                            Text("Capture Output Folder (videos go to Movies/AnyArena when this is the default)", style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
                             OutlinedTextField(
                                 value = settings.captureFolderUri,
                                 onValueChange = { v -> onUpdateSettings { it.copy(captureFolderUri = v) } },
@@ -1007,7 +1022,7 @@ fun ArenaSettingsScreen(
                             ) {
                                 AnyArenaLogoMark(modifier = Modifier.size(52.dp))
                                 Column {
-                                    Text("AnyArena 1.1.3", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.2.1", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

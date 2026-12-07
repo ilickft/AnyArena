@@ -231,8 +231,15 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
             if (foregroundTelemetryJob?.isActive != true) {
                 foregroundTelemetryJob = viewModelScope.launch(Dispatchers.IO) {
                     while (isActive && safetyNet.isAnyArenaInForeground.value && _rootScreen.value == ArenaRootScreen.HOME) {
-                        sampler.sampleOnce()
-                        delay(3_000L)
+                        val cfg = settings.value
+                        val mask = com.example.system.HomeStat.enabledMask(cfg.homeStatsHiddenMask)
+                        if (mask == 0) {
+                            // Every stat is hidden: nothing is polled, just wait for the user to show one again.
+                            delay(1_000L)
+                        } else {
+                            sampler.sampleOnce(mask)
+                            delay(cfg.hudSampleIntervalSec.coerceIn(1, 2) * 1000L)
+                        }
                     }
                 }
             }

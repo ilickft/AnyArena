@@ -1397,11 +1397,15 @@ class FloatingWindowController(
 }
 
 /**
- * Capture Controller (Part 1.10):
- * Zero-prompt shell screencap & screenrecord via Shizuku UserService.
+ * Capture Controller: zero-prompt shell `screencap` / `screenrecord` through the Shizuku user service.
+ *
+ * Recording is verified instead of assumed: the recorder PID is captured, checked a moment after start, the real
+ * process state drives [isRecording], recordings longer than screenrecord's 3 minute cap roll over into numbered
+ * parts automatically, and every file is registered with MediaStore so it shows up in the gallery.
  */
 class CaptureController(
-    private val backend: PrivilegedBackend
+    private val backend: PrivilegedBackend,
+    private val appContext: Context? = null
 ) {
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
@@ -1409,19 +1413,66 @@ class CaptureController(
     private val _lastCaptureStatus = MutableStateFlow<String?>(null)
     val lastCaptureStatus: StateFlow<String?> = _lastCaptureStatus.asStateFlow()
 
+    @Volatile
+    private var currentBase: String? = null
+
+    private companion object {
+        const val STOP_FLAG = "/data/local/tmp/anyarena_rec.stop"
+        const val ERR_LOG = "/data/local/tmp/anyarena_rec.log"
+        const val DEFAULT_PICTURES = "/sdcard/Pictures/AnyArena"
+        const val DEFAULT_MOVIES = "/sdcard/Movies/AnyArena"
+        const val SEGMENT_SECONDS = 170
+    }
+
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    /** Folder from settings -> a real filesystem path (content:// or blank values fall back to defaults). */
+    private fun resolveFolder(raw: String, video: Boolean): String {
+        val cleaned = raw.trim().trimEnd('/')
+        val usable = cleaned.startsWith("/") && !cleaned.contains("..")
+        val base = if (usable) cleaned else DEFAULT_PICTURES
+        // Videos belong in Movies, not next to screenshots, when the user kept the default folder.
+        return if (video && base == DEFAULT_PICTURES) DEFAULT_MOVIES else base
+    }
+
+    private suspend fun isScreenrecordRunning(): Boolean {
+        val res = backend.runShell("pidof screenrecord")
+        return res.isSuccess && res.output.trim().any { it.isDigit() }
+    }
+
+    private fun publish(paths: List<String>) {
+        val ctx = appContext ?: return
+        if (paths.isEmpty()) return
+        runCatching {
+            android.media.MediaScannerConnection.scanFile(ctx, paths.toTypedArray(), null, null)
+        }
+    }
+
+    private fun friendly(path: String): String =
+        path.removePrefix("/sdcard/").removePrefix("/storage/emulated/0/")
+
+    /** Re-reads the real recorder state so the UI can never get stuck on a recording that is not running. */
+    suspend fun refreshRecordingState() {
+        if (backend.state.value != ShizukuConnectionState.READY_BOUND) return
+        val running = isScreenrecordRunning()
+        if (_isRecording.value && !running) finishRecording()
+        _isRecording.value = running
+    }
+
     suspend fun takeScreenshot(folderPath: String): String {
         if (backend.state.value != ShizukuConnectionState.READY_BOUND) {
-            val msg = "Requires Shizuku UserService for zero-prompt shell screencap"
+            val msg = "Screenshots need Shizuku"
             _lastCaptureStatus.value = msg
             return msg
         }
-        val ts = System.currentTimeMillis()
-        val targetFile = "$folderPath/AnyArena_$ts.png"
-        val res = backend.runShell("mkdir -p $folderPath && screencap -p $targetFile")
+        val folder = resolveFolder(folderPath, video = false)
+        val target = "$folder/AnyArena_${System.currentTimeMillis()}.png"
+        val res = backend.runShell("mkdir -p ${shellQuote(folder)} && screencap -p ${shellQuote(target)} && ls ${shellQuote(target)}")
         val msg = if (res.isSuccess) {
-            "Screenshot saved to $targetFile"
+            publish(listOf(target))
+            "Screenshot saved: ${friendly(target)}"
         } else {
-            "Screencap error: ${res.output}"
+            "Screenshot failed: ${res.output.lines().lastOrNull { it.isNotBlank() } ?: "unknown error"}"
         }
         _lastCaptureStatus.value = msg
         return msg
@@ -1429,24 +1480,80 @@ class CaptureController(
 
     suspend fun toggleScreenRecord(folderPath: String): String {
         if (backend.state.value != ShizukuConnectionState.READY_BOUND) {
-            val msg = "Requires Shizuku UserService for shell screenrecord"
+            val msg = "Screen recording needs Shizuku"
             _lastCaptureStatus.value = msg
             return msg
         }
-        return if (_isRecording.value) {
-            backend.runShell("pkill -INT screenrecord")
+        refreshRecordingState()
+        val msg = if (_isRecording.value) stopRecording() else startRecording(folderPath)
+        _lastCaptureStatus.value = msg
+        return msg
+    }
+
+    private suspend fun startRecording(folderPath: String): String {
+        val folder = resolveFolder(folderPath, video = true)
+        val base = "$folder/AnyArena_Rec_${System.currentTimeMillis()}"
+        currentBase = base
+        // The script records numbered parts back to back (screenrecord stops by itself after 3 minutes) until the
+        // stop flag appears, and reports failures into a log file we can show to the user.
+        val script = """
+            mkdir -p ${shellQuote(folder)} || exit 1
+            rm -f $STOP_FLAG $ERR_LOG
+            (
+              n=1
+              while [ ! -f $STOP_FLAG ]; do
+                screenrecord --bit-rate 16000000 --time-limit $SEGMENT_SECONDS ${shellQuote(base)}_p${'$'}n.mp4 >> $ERR_LOG 2>&1
+                [ ${'$'}? -ne 0 ] && [ ! -f $STOP_FLAG ] && break
+                n=${'$'}((n+1))
+              done
+            ) >/dev/null 2>&1 &
+            echo started
+        """.trimIndent()
+        val launch = backend.runShell(script)
+        if (!launch.isSuccess) {
             _isRecording.value = false
-            val msg = "Screen recording saved to $folderPath"
-            _lastCaptureStatus.value = msg
-            msg
+            return "Could not start recording: ${launch.output.lines().lastOrNull { it.isNotBlank() } ?: "shell error"}"
+        }
+        kotlinx.coroutines.delay(1_200L)
+        if (!isScreenrecordRunning()) {
+            _isRecording.value = false
+            val err = backend.runShell("tail -n 3 $ERR_LOG 2>/dev/null").output.trim()
+            return "Recording failed to start" + if (err.isNotBlank()) ": ${err.lines().last()}" else ""
+        }
+        _isRecording.value = true
+        return "Recording started (saving to ${friendly(folder)})"
+    }
+
+    private suspend fun stopRecording(): String {
+        backend.runShell("touch $STOP_FLAG; pkill -INT -x screenrecord || killall -2 screenrecord")
+        // screenrecord needs a moment after SIGINT to finalise the mp4 (moov atom).
+        var waited = 0
+        while (waited < 6_000 && isScreenrecordRunning()) {
+            kotlinx.coroutines.delay(250L)
+            waited += 250
+        }
+        if (isScreenrecordRunning()) {
+            backend.runShell("pkill -KILL -x screenrecord")
+        }
+        return finishRecording()
+    }
+
+    private suspend fun finishRecording(): String {
+        _isRecording.value = false
+        val base = currentBase
+        currentBase = null
+        backend.runShell("rm -f $STOP_FLAG")
+        if (base == null) return "Recording stopped"
+        val folder = base.substringBeforeLast('/')
+        val prefix = base.substringAfterLast('/')
+        val listing = backend.runShell("ls ${shellQuote(folder)} | grep -F ${shellQuote(prefix)}")
+        val files = listing.output.lines().map { it.trim() }.filter { it.endsWith(".mp4") }.map { "$folder/$it" }
+        if (files.isEmpty()) return "Recording stopped but no file was written"
+        publish(files)
+        return if (files.size == 1) {
+            "Recording saved: ${friendly(files[0])}"
         } else {
-            val ts = System.currentTimeMillis()
-            val targetFile = "$folderPath/AnyArena_Rec_$ts.mp4"
-            _isRecording.value = true
-            backend.runShell("mkdir -p $folderPath && nohup screenrecord --time-limit 180 $targetFile >/dev/null 2>&1 &")
-            val msg = "Recording started -> $targetFile"
-            _lastCaptureStatus.value = msg
-            msg
+            "Recording saved in ${files.size} parts: ${friendly(folder)}"
         }
     }
 }
@@ -1465,7 +1572,7 @@ class ArenaRuntimeGraph private constructor(context: Context) {
     val sampler: HardwareMetricsSampler = HardwareMetricsSampler(appContext, backend)
     val safetyNet: SafetyNetAndSessionEngine = SafetyNetAndSessionEngine(appContext, preferences, database, backend)
     val windows: FloatingWindowController = FloatingWindowController(appContext, backend, database, bootstrap)
-    val capture: CaptureController = CaptureController(backend)
+    val capture: CaptureController = CaptureController(backend, appContext)
     val overlayController: com.example.ui.overlay.InGameOverlayWindowController =
         com.example.ui.overlay.InGameOverlayWindowController(
             context = appContext,
@@ -1476,6 +1583,17 @@ class ArenaRuntimeGraph private constructor(context: Context) {
             safetyNet = safetyNet,
             windows = windows,
             capture = capture
+        )
+
+    val alwaysOnController: com.example.ui.overlay.AlwaysOnSidebarController =
+        com.example.ui.overlay.AlwaysOnSidebarController(
+            context = appContext,
+            preferences = preferences,
+            database = database,
+            safetyNet = safetyNet,
+            windows = windows,
+            capture = capture,
+            backend = backend
         )
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

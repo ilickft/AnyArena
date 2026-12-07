@@ -32,7 +32,65 @@ class PrivilegedUserService @Keep constructor() : IPrivilegedService.Stub() {
     @Keep
     constructor(context: Context) : this()
 
+    init {
+        startLifecycleGuards()
+    }
+
     override fun getUid(): Int = Process.myUid()
+
+    /**
+     * Shizuku does not reliably stop non-daemon user services when the app process is killed (aggressive OEM
+     * task killers), so every app launch used to leave another ~100 MB JVM behind. Two guards fix that:
+     * 1. Reaper: on start, kill every OLDER `<app>:arena_privileged` process left over from previous launches.
+     * 2. Watchdog: exit this service when the app's main process has been gone for ~30 s.
+     */
+    private fun startLifecycleGuards() {
+        Thread({
+            runCatching { Thread.sleep(1500L) }
+            runCatching { reapOlderSiblings() }
+            var misses = 0
+            while (true) {
+                runCatching { Thread.sleep(10_000L) }
+                if (isMainProcessAlive()) misses = 0 else misses++
+                if (misses >= 3) exitProcess(0)
+            }
+        }, "arena-service-guard").apply { isDaemon = true }.start()
+    }
+
+    private fun readCmdline(pid: String): String? =
+        runCatching { File("/proc/$pid/cmdline").readText().substringBefore('\u0000') }.getOrNull()
+
+    private fun startTime(pid: String): Long = runCatching {
+        val stat = File("/proc/$pid/stat").readText()
+        stat.substring(stat.lastIndexOf(')') + 2).split(' ')[19].toLong()
+    }.getOrDefault(Long.MAX_VALUE)
+
+    private fun processIds(): List<String> =
+        File("/proc").list()?.filter { it.isNotEmpty() && it[0].isDigit() } ?: emptyList()
+
+    private fun reapOlderSiblings() {
+        val self = Process.myPid().toString()
+        val serviceName = "${BuildConfig.APPLICATION_ID}:arena_privileged"
+        val ourStart = startTime(self)
+        processIds().forEach { pid ->
+            if (pid == self) return@forEach
+            if (readCmdline(pid) == serviceName && startTime(pid) < ourStart) {
+                runCatching { Process.killProcess(pid.toInt()) }
+            }
+        }
+    }
+
+    private fun isMainProcessAlive(): Boolean {
+        val target = BuildConfig.APPLICATION_ID
+        var readable = false
+        for (pid in processIds()) {
+            val cmd = readCmdline(pid) ?: continue
+            readable = true
+            if (cmd == target) return true
+        }
+        // If /proc could not be read at all we cannot tell, so never self-destruct on that.
+        return !readable
+    }
 
     override fun executeCommand(command: String): String {
         var process: java.lang.Process? = null
