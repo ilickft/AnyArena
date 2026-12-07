@@ -303,11 +303,11 @@ val LocalArenaColors = staticCompositionLocalOf {
 val LocalArenaDimensions = staticCompositionLocalOf { ArenaDimensions() }
 val LocalArenaShapes = staticCompositionLocalOf {
     ArenaShapes(
-        cardShape = RoundedCornerShape(20.dp),
-        sheetShape = RoundedCornerShape(24.dp),
+        cardShape = SmoothRoundedShape(20.dp),
+        sheetShape = SmoothRoundedShape(24.dp),
         dropdownShape = RoundedCornerShape(24.dp),
-        dropdownRowShape = RoundedCornerShape(18.dp),
-        buttonShape = RoundedCornerShape(12.dp),
+        dropdownRowShape = SmoothRoundedShape(18.dp),
+        buttonShape = SmoothRoundedShape(12.dp),
         chipShape = RoundedCornerShape(8.dp)
     )
 }
@@ -405,27 +405,27 @@ fun ArenaThemeProvider(
 
     val shapes = when (cornerStep) {
         ArenaCornerStep.SHARP -> ArenaShapes(
-            cardShape = RoundedCornerShape(14.dp),
-            sheetShape = RoundedCornerShape(18.dp),
+            cardShape = SmoothRoundedShape(14.dp),
+            sheetShape = SmoothRoundedShape(18.dp),
             dropdownShape = RoundedCornerShape(24.dp),
-            dropdownRowShape = RoundedCornerShape(18.dp),
-            buttonShape = RoundedCornerShape(10.dp),
+            dropdownRowShape = SmoothRoundedShape(18.dp),
+            buttonShape = SmoothRoundedShape(10.dp),
             chipShape = RoundedCornerShape(6.dp)
         )
         ArenaCornerStep.BALANCED -> ArenaShapes(
-            cardShape = RoundedCornerShape(20.dp),
-            sheetShape = RoundedCornerShape(24.dp),
+            cardShape = SmoothRoundedShape(20.dp),
+            sheetShape = SmoothRoundedShape(24.dp),
             dropdownShape = RoundedCornerShape(24.dp),
-            dropdownRowShape = RoundedCornerShape(18.dp),
-            buttonShape = RoundedCornerShape(12.dp),
+            dropdownRowShape = SmoothRoundedShape(18.dp),
+            buttonShape = SmoothRoundedShape(12.dp),
             chipShape = RoundedCornerShape(8.dp)
         )
         ArenaCornerStep.ROUNDED -> ArenaShapes(
-            cardShape = RoundedCornerShape(24.dp),
-            sheetShape = RoundedCornerShape(28.dp),
+            cardShape = SmoothRoundedShape(24.dp),
+            sheetShape = SmoothRoundedShape(28.dp),
             dropdownShape = RoundedCornerShape(24.dp),
-            dropdownRowShape = RoundedCornerShape(18.dp),
-            buttonShape = RoundedCornerShape(14.dp),
+            dropdownRowShape = SmoothRoundedShape(18.dp),
+            buttonShape = SmoothRoundedShape(14.dp),
             chipShape = RoundedCornerShape(10.dp)
         )
     }

@@ -38,6 +38,43 @@ class PrivilegedUserService @Keep constructor() : IPrivilegedService.Stub() {
 
     override fun getUid(): Int = Process.myUid()
 
+    private var inputService: Any? = null
+    private var injectMethod: java.lang.reflect.Method? = null
+    private var setDisplayIdMethod: java.lang.reflect.Method? = null
+
+    /**
+     * Injects a single-pointer touch event into [displayId] as the shell user (which holds INJECT_EVENTS).
+     * Uses the IInputManager binder directly because InputManager.getInstance() needs an app context here.
+     */
+    override fun injectMotion(
+        displayId: Int,
+        action: Int,
+        x: Float,
+        y: Float,
+        downTime: Long,
+        eventTime: Long
+    ): Boolean = runCatching {
+        if (injectMethod == null) {
+            val serviceManager = Class.forName("android.os.ServiceManager")
+            val binder = serviceManager.getMethod("getService", String::class.java).invoke(null, "input") as IBinder
+            val stub = Class.forName("android.hardware.input.IInputManager\$Stub")
+            val svc = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+            inputService = svc
+            injectMethod = svc!!.javaClass.getMethod(
+                "injectInputEvent",
+                android.view.InputEvent::class.java,
+                Int::class.javaPrimitiveType
+            )
+            setDisplayIdMethod = android.view.MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+        }
+        val event = android.view.MotionEvent.obtain(downTime, eventTime, action, x, y, 1f, 1f, 0, 1f, 1f, 0, 0)
+        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        setDisplayIdMethod!!.invoke(event, displayId)
+        val ok = injectMethod!!.invoke(inputService, event, 0) as? Boolean ?: false // 0 = INJECT_INPUT_EVENT_MODE_ASYNC
+        event.recycle()
+        ok
+    }.getOrDefault(false)
+
     /**
      * Shizuku does not reliably stop non-daemon user services when the app process is killed (aggressive OEM
      * task killers), so every app launch used to leave another ~100 MB JVM behind. Two guards fix that:
@@ -155,6 +192,9 @@ interface PrivilegedBackend {
     fun requestPermission(requestCode: Int = 1001)
     suspend fun runShell(command: String): ShellCommandResult
     suspend fun readPrivilegedLine(path: String): String
+
+    /** Touch injection into a (virtual) display through the privileged service. Blocking binder call: use off the UI thread. */
+    fun injectMotion(displayId: Int, action: Int, x: Float, y: Float, downTime: Long, eventTime: Long): Boolean
 }
 
 class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend {
@@ -334,6 +374,11 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
             ShellCommandResult(-1, t.message ?: "IPC failure")
         }
     }
+
+    override fun injectMotion(displayId: Int, action: Int, x: Float, y: Float, downTime: Long, eventTime: Long): Boolean =
+        runCatching {
+            userService?.injectMotion(displayId, action, x, y, downTime, eventTime) ?: false
+        }.getOrDefault(false)
 
     override suspend fun readPrivilegedLine(path: String): String = withContext(Dispatchers.IO) {
         val svc = userService ?: return@withContext ""

@@ -175,7 +175,7 @@ private fun perfDropdownContentHeightDp(id: PerformanceDropdownId?): Int = when 
     null -> 100
 }
 
-private data class AssistantToolTileDef(
+internal data class AssistantToolTileDef(
     val id: String,
     val label: String,
     val icon: ImageVector,
@@ -241,7 +241,10 @@ fun GameAssistantSidebarOverlayWindow(
     onOpenGameProfileInAnyArena: () -> Unit,
     onOpenAnyArenaHome: () -> Unit,
     onRestoreDisplayNow: () -> Unit,
-    onShowUnavailableReason: (String) -> Unit
+    onShowUnavailableReason: (String) -> Unit,
+    extras: SidebarExtras = SidebarExtras.EMPTY,
+    toolLayoutCsv: String? = null,
+    onSaveToolLayout: (String) -> Unit = {}
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
@@ -598,19 +601,13 @@ fun GameAssistantSidebarOverlayWindow(
                                             onToggleNotes = onToggleNotes,
                                             onToggleStopwatch = onToggleStopwatch
                                         )
-                                        LazyVerticalGrid(
-                                            columns = GridCells.Fixed(3),
-                                            modifier = Modifier.fillMaxSize(),
-                                            horizontalArrangement = Arrangement.spacedBy(dimens.xs),
-                                            verticalArrangement = Arrangement.spacedBy(dimens.xs)
-                                        ) {
-                                            items(tools, key = { it.id }) { tile ->
-                                                AssistantGridTile(
-                                                    tile = tile,
-                                                    onUnavailableTap = onShowUnavailableReason
-                                                )
-                                            }
-                                        }
+                                        SidebarToolsTab(
+                                            baseTiles = tools,
+                                            extras = extras,
+                                            layoutCsv = toolLayoutCsv,
+                                            onSaveLayout = onSaveToolLayout,
+                                            onUnavailable = onShowUnavailableReason
+                                        )
                                     }
 
                                     selectedTab == SidebarAssistantTab.ME -> {
@@ -1652,7 +1649,7 @@ private fun buildAssistantToolTiles(
  * - Unavailable tiles are greyed and show a one-line reason on tap.
  */
 @Composable
-private fun AssistantGridTile(
+internal fun AssistantGridTile(
     tile: AssistantToolTileDef,
     onUnavailableTap: (String) -> Unit
 ) {

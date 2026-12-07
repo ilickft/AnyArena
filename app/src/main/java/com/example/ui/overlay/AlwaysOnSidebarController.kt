@@ -409,11 +409,9 @@ class AlwaysOnSidebarController(
         }
         host.excludeGestures(stripWidthDp = 520, dockedRight = _settings.value.sidebarRightSide)
 
-        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        // No background blur here: blur is reserved for games from the library.
+        val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
-        }
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -422,14 +420,6 @@ class AlwaysOnSidebarController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blurBehindRadius = when (_settings.value.blurLevel) {
-                    ArenaBlurLevel.OFF -> 0
-                    ArenaBlurLevel.LOW -> 24
-                    ArenaBlurLevel.MEDIUM -> 44
-                    ArenaBlurLevel.HIGH -> 68
-                }
-            }
             title = "AnyArenaAlwaysOnPanel"
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0

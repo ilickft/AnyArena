@@ -134,7 +134,7 @@ fun AlwaysOnSidebarOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.scrim.copy(alpha = 0.35f))
+            .background(colors.scrim.copy(alpha = 0.12f)) // light dim only: no blur outside games
             .clickable(onClick = actions.onClose)
             .testTag("always_on_sidebar_root")
     ) {
@@ -195,12 +195,14 @@ fun AlwaysOnSidebarOverlay(
                             }
                         }
                     }
+                    // Non-video apps only get the floating-app rail; the tools card is for streaming apps.
+                    val showTools = mode == AlwaysOnMode.VIDEO || showPicker
                     if (rightSide) {
-                        panel()
+                        if (showTools) panel()
                         rail()
                     } else {
                         rail()
-                        panel()
+                        if (showTools) panel()
                     }
                 }
             }

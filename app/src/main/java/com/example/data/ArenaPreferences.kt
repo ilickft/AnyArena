@@ -61,6 +61,8 @@ data class ArenaAppSettings(
     val defaultWindowPresetName: String = "PORTRAIT_PANEL",
     val showTaskbarControlPill: Boolean = true,
     val ownHeaderMode: OwnHeaderMode = OwnHeaderMode.AUTO,
+    /** Ordered ids of the tools / widgets shown in the sidebar Tools tab; null = defaults. */
+    val toolLayoutCsv: String? = null,
     /** Bit set = that launcher stat is hidden (see HomeStat). Hidden stats are not polled. */
     val homeStatsHiddenMask: Int = 0,
     /** Xiaomi-style "Always show": toolbox handle over every non-game app and the home screen. */
@@ -126,6 +128,7 @@ class ArenaPreferences(private val context: Context) {
         val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset_v2")
         val SHOW_TASKBAR_PILL = booleanPreferencesKey("show_taskbar_pill")
         val OWN_HEADER_MODE = stringPreferencesKey("own_header_mode")
+        val TOOL_LAYOUT = stringPreferencesKey("tool_layout_csv")
         val HOME_STATS_HIDDEN = intPreferencesKey("home_stats_hidden_mask")
         val ALWAYS_ON_SIDEBAR = booleanPreferencesKey("always_on_sidebar")
         val ALWAYS_ON_VIDEO_TOOLBOX = booleanPreferencesKey("always_on_video_toolbox")
@@ -185,6 +188,7 @@ class ArenaPreferences(private val context: Context) {
             alwaysOnVideoToolbox = prefs[Keys.ALWAYS_ON_VIDEO_TOOLBOX] ?: true,
             videoAppsCsv = prefs[Keys.VIDEO_APPS],
             homeStatsHiddenMask = prefs[Keys.HOME_STATS_HIDDEN] ?: 0,
+            toolLayoutCsv = prefs[Keys.TOOL_LAYOUT],
             ownHeaderMode = runCatching { OwnHeaderMode.valueOf(prefs[Keys.OWN_HEADER_MODE] ?: "AUTO") }.getOrDefault(OwnHeaderMode.AUTO),
             taskbarFreeformHackEnabled = prefs[Keys.TASKBAR_FREEFORM_HACK] ?: true,
             maxFloatingWindows = prefs[Keys.MAX_WINDOWS] ?: 3,
@@ -274,6 +278,8 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.DEFAULT_WINDOW_PRESET] = updated.defaultWindowPresetName
             prefs[Keys.SHOW_TASKBAR_PILL] = updated.showTaskbarControlPill
             prefs[Keys.OWN_HEADER_MODE] = updated.ownHeaderMode.name
+            val toolCsv = updated.toolLayoutCsv
+            if (toolCsv == null) prefs.remove(Keys.TOOL_LAYOUT) else prefs[Keys.TOOL_LAYOUT] = toolCsv
             prefs[Keys.HOME_STATS_HIDDEN] = updated.homeStatsHiddenMask
             prefs[Keys.ALWAYS_ON_SIDEBAR] = updated.alwaysOnSidebarEnabled
             prefs[Keys.ALWAYS_ON_VIDEO_TOOLBOX] = updated.alwaysOnVideoToolbox

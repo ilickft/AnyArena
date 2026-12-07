@@ -272,8 +272,15 @@ class SafetyNetAndSessionEngine(
             }
         }
 
+        val resolutionChanged = commands.any { it.startsWith("wm size") || it.startsWith("wm density") }
         if (commands.isNotEmpty() && shizukuReady) {
             backend.runShell(commands.joinToString("; "))
+        }
+        if (shizukuReady) {
+            // Some ROMs (OxygenOS / ColorOS / Realme UI, sometimes MIUI) leave the display in the wrong rotation after
+            // a resolution change or ignore the app's orientation request while auto-rotate is off.
+            if (resolutionChanged) kotlinx.coroutines.delay(450L)
+            enforceAppOrientation(packageName, profile)
         }
 
         // 5. Wi-Fi Low-Latency Lock
@@ -344,6 +351,53 @@ class SafetyNetAndSessionEngine(
         )
     }
 
+    private enum class AppOrientation { LANDSCAPE, PORTRAIT, UNSPECIFIED }
+
+    /** Orientation the game asks for in its manifest (launcher activity). */
+    private fun manifestOrientation(packageName: String): AppOrientation {
+        val pm = context.packageManager
+        val component = pm.getLaunchIntentForPackage(packageName)?.component ?: return AppOrientation.UNSPECIFIED
+        val requested = runCatching { pm.getActivityInfo(component, 0).screenOrientation }.getOrNull()
+            ?: return AppOrientation.UNSPECIFIED
+        return when (requested) {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE -> AppOrientation.LANDSCAPE
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT,
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT -> AppOrientation.PORTRAIT
+            else -> AppOrientation.UNSPECIFIED
+        }
+    }
+
+    /**
+     * With auto-rotate OFF the display follows the "user rotation". Lock it to the orientation the game wants
+     * (landscape games to landscape, portrait games to portrait) so a landscape game can never render into a
+     * portrait display (the glitchy top-strip frame) and a portrait game never gets stuck sideways.
+     */
+    private suspend fun enforceAppOrientation(packageName: String, profile: ProfileEntity) {
+        val autoRotateOff = runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 0
+        }.getOrDefault(false)
+        if (!autoRotateOff && !profile.rotationLockLandscape) return
+
+        var wanted = manifestOrientation(packageName)
+        if (wanted == AppOrientation.UNSPECIFIED && profile.rotationLockLandscape) wanted = AppOrientation.LANDSCAPE
+        if (wanted == AppOrientation.UNSPECIFIED) return
+
+        // Phones are naturally portrait (rotation 0); tablets are naturally landscape, so the numbers swap.
+        val naturalLandscape = context.resources.configuration.smallestScreenWidthDp >= 600
+        val landscapeRotation = if (naturalLandscape) 0 else 1
+        val portraitRotation = if (naturalLandscape) 1 else 0
+        val rotation = if (wanted == AppOrientation.LANDSCAPE) landscapeRotation else portraitRotation
+        backend.runShell("settings put system accelerometer_rotation 0; wm user-rotation lock $rotation")
+        kotlinx.coroutines.delay(900L)
+        // Re-assert once: several ROMs reset the rotation when the game's first window appears.
+        backend.runShell("wm user-rotation lock $rotation")
+    }
+
     /**
      * Restores display resolution, density, DND, rotation, brightness, heads-up, and refresh rate
      * to the recorded snapshot, or resets to physical defaults if there was no prior override.
@@ -391,6 +445,10 @@ class SafetyNetAndSessionEngine(
                 runCatching { Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, snap.originalAccelerometerRotation) }
             } else if (shizukuReady) {
                 commands.add("settings put system accelerometer_rotation ${snap.originalAccelerometerRotation}")
+            }
+            if (shizukuReady) {
+                // Undo the user-rotation lock applied for the game.
+                commands.add(if (snap.originalAccelerometerRotation == 1) "wm user-rotation free" else "wm user-rotation lock 0")
             }
         }
         if (snap.originalPeakRefreshRate.isNotBlank()) {

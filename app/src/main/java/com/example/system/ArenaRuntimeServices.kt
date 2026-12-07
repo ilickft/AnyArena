@@ -230,7 +230,9 @@ private class ActiveVirtualDisplayHolder(
     var surface: Surface,
     var widthPx: Int,
     var heightPx: Int,
-    var densityDpi: Int
+    var densityDpi: Int,
+    var appliedWidth: Int = widthPx,
+    var appliedHeight: Int = heightPx
 )
 
 class FloatingWindowController(
@@ -817,6 +819,8 @@ class FloatingWindowController(
                 existing.virtualDisplay.surface = surface
                 existing.virtualDisplay.resize(safeW, safeH, dpi)
             }
+            existing.appliedWidth = safeW
+            existing.appliedHeight = safeH
             return
         }
 
@@ -869,14 +873,27 @@ class FloatingWindowController(
         }
     }
 
+    private val vdResizeJobs = ConcurrentHashMap<String, Job>()
+
+    /**
+     * The TextureView reports a size on every drag frame. Resizing the VirtualDisplay each time makes the hosted app
+     * relayout constantly (black / stretched glitches), so the view just scales the last frame while dragging and
+     * the display is resized once, shortly after the size settles.
+     */
     fun resizeVirtualDisplaySurface(sessionId: String, widthPx: Int, heightPx: Int) {
         val holder = virtualDisplays[sessionId] ?: return
         val safeW = widthPx.coerceAtLeast(240)
         val safeH = heightPx.coerceAtLeast(160)
         holder.widthPx = safeW
         holder.heightPx = safeH
-        runCatching {
-            holder.virtualDisplay.resize(safeW, safeH, holder.densityDpi)
+        vdResizeJobs.remove(sessionId)?.cancel()
+        vdResizeJobs[sessionId] = controllerScope.launch {
+            delay(150L)
+            if (holder.appliedWidth != safeW || holder.appliedHeight != safeH) {
+                runCatching { holder.virtualDisplay.resize(safeW, safeH, holder.densityDpi) }
+                holder.appliedWidth = safeW
+                holder.appliedHeight = safeH
+            }
         }
     }
 
@@ -887,6 +904,7 @@ class FloatingWindowController(
     }
 
     private fun releaseVirtualDisplayForSession(sessionId: String) {
+        vdResizeJobs.remove(sessionId)?.cancel()
         val holder = virtualDisplays.remove(sessionId) ?: return
         runCatching { holder.virtualDisplay.release() }
         runCatching { holder.surface.release() }
@@ -984,6 +1002,10 @@ class FloatingWindowController(
      * Uses reflection `MotionEvent.setDisplayId` + `InputManager.injectInputEvent` when permitted,
      * and falls back to Shizuku `input -d <displayId> tap/swipe` on gesture completion.
      */
+    private val inputExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "arena-vd-input").apply { isDaemon = true }
+    }
+
     fun forwardTouchToVirtualDisplay(
         sessionId: String,
         rawEvent: MotionEvent,
@@ -994,46 +1016,23 @@ class FloatingWindowController(
         val holder = virtualDisplays[sessionId] ?: return
         val displayId = holder.virtualDisplay.display?.displayId ?: return
         if (displayId <= 0) return
+        if (backend.state.value != ShizukuConnectionState.READY_BOUND) return
 
-        // Try direct in-process InputManager injection with setDisplayId first
-        ensureHiddenApiExemption()
-        val injectedInProcess = runCatching {
-            val copy = MotionEvent.obtain(rawEvent)
-            copy.source = InputDevice.SOURCE_TOUCHSCREEN
-            val setDispMethod = MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
-            setDispMethod.isAccessible = true
-            setDispMethod.invoke(copy, displayId)
-
-            val im = context.getSystemService(Context.INPUT_SERVICE) as InputManager
-            val injectMethod = InputManager::class.java.getMethod(
-                "injectInputEvent",
-                 android.view.InputEvent::class.java,
-                Int::class.javaPrimitiveType
-            )
-            injectMethod.isAccessible = true
-            val ok = injectMethod.invoke(im, copy, 0) as? Boolean ?: false
-            copy.recycle()
-            ok
-        }.getOrDefault(false)
-
-        if (!injectedInProcess &&
-            (rawEvent.actionMasked == MotionEvent.ACTION_UP) &&
-            backend.state.value == ShizukuConnectionState.READY_BOUND
-        ) {
-            val upX = rawEvent.x.coerceIn(0f, holder.widthPx.toFloat()).toInt()
-            val upY = rawEvent.y.coerceIn(0f, holder.heightPx.toFloat()).toInt()
-            val startX = downX.coerceIn(0f, holder.widthPx.toFloat()).toInt()
-            val startY = downY.coerceIn(0f, holder.heightPx.toFloat()).toInt()
-            val dist = hypot((upX - startX).toDouble(), (upY - startY).toDouble())
-            val elapsed = (SystemClock.uptimeMillis() - downTimeMs).coerceIn(40L, 800L)
-
-            controllerScope.launch {
-                if (dist < 16.0 && elapsed < 350L) {
-                    backend.runShell("input -d $displayId tap $upX $upY")
-                } else {
-                    backend.runShell("input -d $displayId swipe $startX $startY $upX $upY $elapsed")
-                }
-            }
+        // Only the primary pointer is forwarded; secondary pointer events would break the single-pointer stream.
+        val action = when (rawEvent.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> rawEvent.actionMasked
+            else -> return
+        }
+        // View pixels -> virtual display pixels (they only differ briefly while a resize is being applied).
+        val sx = if (holder.widthPx > 0) holder.appliedWidth.toFloat() / holder.widthPx else 1f
+        val sy = if (holder.heightPx > 0) holder.appliedHeight.toFloat() / holder.heightPx else 1f
+        val x = (rawEvent.x * sx).coerceIn(0f, holder.appliedWidth.toFloat())
+        val y = (rawEvent.y * sy).coerceIn(0f, holder.appliedHeight.toFloat())
+        val downTime = rawEvent.downTime
+        val eventTime = rawEvent.eventTime
+        // Single thread keeps DOWN / MOVE / UP strictly ordered without blocking the UI thread on the binder call.
+        inputExecutor.execute {
+            backend.injectMotion(displayId, action, x, y, downTime, eventTime)
         }
     }
 
@@ -1295,7 +1294,7 @@ class FloatingWindowController(
             session.boundsTop + session.boundsHeight
         )
         if (session.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY) {
-            resizeVirtualDisplaySurface(session.id, session.boundsWidth, (session.boundsHeight - 80).coerceAtLeast(140))
+            // The hosted TextureView reports its real size and drives the (debounced) display resize.
         } else if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
             // While minimized the task is parked off-screen; it is moved back on restore.
             if (!session.isMinimized) enqueueTaskResize(packageName, rect)
@@ -1582,7 +1581,8 @@ class ArenaRuntimeGraph private constructor(context: Context) {
             sampler = sampler,
             safetyNet = safetyNet,
             windows = windows,
-            capture = capture
+            capture = capture,
+            backend = backend
         )
 
     val alwaysOnController: com.example.ui.overlay.AlwaysOnSidebarController =
@@ -1705,6 +1705,7 @@ class ArenaService : Service() {
                 // Eco-friendly: if no game session is active in background, stop tracking and stop service immediately
                 if (graph.safetyNet.activeSessionPackage.value == null) {
                     graph.sampler.stopFpsCounter()
+                    graph.sampler.fpsTargetPackage = null
                     stopSelf()
                     break
                 }
@@ -1713,7 +1714,9 @@ class ArenaService : Service() {
                 val needsLiveMetrics = graph.safetyNet.isInGameOverlayVisible.value &&
                     (graph.overlayController.hudVisible.value || graph.overlayController.isPanelOpen.value)
                 if (needsLiveMetrics) {
-                    graph.sampler.sampleOnce()
+                    graph.sampler.fpsTargetPackage = graph.safetyNet.activeSessionPackage.value
+                    graph.sampler.latencyEndpoint = graph.overlayController.currentLatencyEndpoint()
+                    graph.sampler.sampleOnce(probeLatency = true)
                     val intervalSec = graph.overlayController.currentHudSampleIntervalSec().coerceIn(1, 2)
                     delay(intervalSec * 1000L)
                 } else {

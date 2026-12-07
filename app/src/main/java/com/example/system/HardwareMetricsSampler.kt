@@ -11,6 +11,10 @@ import android.os.StatFs
 import android.os.SystemClock
 import android.view.Choreographer
 import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -88,6 +92,26 @@ class HardwareMetricsSampler(
 
     @Volatile
     private var measuredFps: Int? = null
+
+    /** Package whose frame rate is measured (set while a game session is active). */
+    @Volatile
+    var fpsTargetPackage: String? = null
+
+    /** Endpoint for the automatic latency probe (host or host:port). */
+    @Volatile
+    var latencyEndpoint: String = "1.1.1.1"
+
+    private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val probeInFlight = AtomicBoolean(false)
+    private var lastProbeAtMs = 0L
+
+    // Shell (Shizuku) fallbacks: apps cannot read /proc/stat or most GPU nodes, the shell user can.
+    private var prevCpuTotal = 0L
+    private var prevCpuIdle = 0L
+    private var shellGpuPath: String? = null
+    private var fpsLayer: String? = null
+    private var fpsLayerPackage: String? = null
+    private var fpsLayerAtMs = 0L
     private var frameCount = 0
     private var lastFpsTimestampNs = 0L
     private var choreographerAttached = false
@@ -114,12 +138,8 @@ class HardwareMetricsSampler(
      * Never runs in the background or when HUD is off.
      */
     fun startFpsCounter() {
-        if (!choreographerAttached) {
-            choreographerAttached = true
-            lastFpsTimestampNs = 0L
-            frameCount = 0
-            runCatching { Choreographer.getInstance().postFrameCallback(frameCallback) }
-        }
+        // Frame rate now comes from SurfaceFlinger (the game's surface); the overlay's own Choreographer is not used.
+        Unit
     }
 
     fun stopFpsCounter() {
@@ -134,7 +154,7 @@ class HardwareMetricsSampler(
      * Samples only the stats whose bit is set in [enabledMask] (see [HomeStat]); everything else is skipped
      * entirely (no sysfs reads, no broadcasts) and keeps its previous value.
      */
-    suspend fun sampleOnce(enabledMask: Int = HomeStat.ALL) = withContext(Dispatchers.IO) {
+    suspend fun sampleOnce(enabledMask: Int = HomeStat.ALL, probeLatency: Boolean = false) = withContext(Dispatchers.IO) {
         if (enabledMask and HomeStat.ALL == 0) return@withContext
         val nowMs = SystemClock.elapsedRealtime()
         val prev = _metrics.value
@@ -222,10 +242,33 @@ class HardwareMetricsSampler(
         }
 
         // 5. CPU % via cached sysfs nodes (zero shell spawn per core)
-        val (cpuPct, cpuWhy) = if (on(HomeStat.CPU)) sampleCpuLoadFast() else (prev.cpuPercent to prev.cpuReason)
+        var (cpuPct, cpuWhy) = if (on(HomeStat.CPU)) sampleCpuLoadFast() else (prev.cpuPercent to prev.cpuReason)
 
         // 6. GPU % via cached sysfs nodes (zero shell spawn per tick)
-        val (gpuPct, gpuWhy) = if (on(HomeStat.GPU)) sampleGpuLoadFast() else (prev.gpuPercent to prev.gpuReason)
+        var (gpuPct, gpuWhy) = if (on(HomeStat.GPU)) sampleGpuLoadFast() else (prev.gpuPercent to prev.gpuReason)
+
+        // The app sandbox usually cannot read cpufreq / GPU nodes: fall back to the Shizuku shell.
+        val needCpuShell = on(HomeStat.CPU) && cpuPct == null
+        val needGpuShell = on(HomeStat.GPU) && gpuPct == null
+        if ((needCpuShell || needGpuShell) && backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            val shell = sampleCpuGpuViaShell(needCpuShell, needGpuShell)
+            if (needCpuShell) {
+                cpuPct = shell.first ?: prev.cpuPercent
+                cpuWhy = if (cpuPct == null) "warming up" else null
+            }
+            if (needGpuShell) {
+                gpuPct = shell.second ?: prev.gpuPercent
+                gpuWhy = if (gpuPct == null) "GPU load node unavailable on this SoC" else null
+            }
+        }
+
+        val targetPkg = fpsTargetPackage
+        if (targetPkg != null && backend.state.value == ShizukuConnectionState.READY_BOUND) {
+            measuredFps = sampleGameFps(targetPkg)
+        } else if (targetPkg == null) {
+            measuredFps = null
+        }
+        if (probeLatency) maybeProbeLatency()
 
         _metrics.value = _metrics.value.copy(
             cpuPercent = cpuPct,
@@ -244,6 +287,124 @@ class HardwareMetricsSampler(
             wifiBars = bars,
             fps = measuredFps
         )
+    }
+
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    private fun maybeProbeLatency() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastProbeAtMs < 4_000L) return
+        if (!probeInFlight.compareAndSet(false, true)) return
+        lastProbeAtMs = now
+        val endpoint = latencyEndpoint.ifBlank { "1.1.1.1" }
+        probeScope.launch {
+            try {
+                probeLatencyEndpoint(endpoint)
+            } finally {
+                probeInFlight.set(false)
+            }
+        }
+    }
+
+    private val gpuNodeCandidates = listOf(
+        "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+        "/sys/class/kgsl/kgsl-3d0/gpubusy",
+        "/sys/kernel/ged/hal/gpu_utilization",
+        "/sys/module/ged/parameters/gpu_loading",
+        "/sys/kernel/gpu/gpu_busy",
+        "/sys/class/misc/mali0/device/utilisation",
+        "/sys/devices/platform/13000000.mali/utilization",
+        "/proc/mali/utilization",
+        "/sys/class/devfreq/gpufreq/load"
+    )
+
+    /** CPU load from /proc/stat deltas and GPU load from the first readable vendor node, in ONE shell call. */
+    private suspend fun sampleCpuGpuViaShell(wantCpu: Boolean, wantGpu: Boolean): Pair<Int?, Int?> {
+        val script = StringBuilder()
+        if (wantCpu) script.append("head -n1 /proc/stat; ")
+        if (wantGpu) {
+            val cached = shellGpuPath
+            if (cached != null) {
+                script.append("echo GPUNODE:$cached; head -n1 ${shellQuote(cached)}; ")
+            } else {
+                script.append("for f in ${gpuNodeCandidates.joinToString(" ")}; do ")
+                script.append("if [ -r \"${'$'}f\" ]; then echo GPUNODE:${'$'}f; head -n1 \"${'$'}f\"; break; fi; done; ")
+            }
+        }
+        val res = backend.runShell(script.toString())
+        if (!res.isSuccess) return null to null
+        val lines = res.output.lines()
+
+        var cpu: Int? = null
+        if (wantCpu) {
+            val line = lines.firstOrNull { it.startsWith("cpu ") }
+            if (line != null) {
+                val parts = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+                if (parts.size >= 5) {
+                    val idle = parts[3] + parts.getOrElse(4) { 0L }
+                    val total = parts.take(8).sum()
+                    if (prevCpuTotal > 0L && total > prevCpuTotal) {
+                        val dTotal = total - prevCpuTotal
+                        val dIdle = idle - prevCpuIdle
+                        cpu = (((dTotal - dIdle) * 100L) / dTotal).toInt().coerceIn(0, 100)
+                    }
+                    prevCpuTotal = total
+                    prevCpuIdle = idle
+                }
+            }
+        }
+
+        var gpu: Int? = null
+        if (wantGpu) {
+            val idx = lines.indexOfFirst { it.startsWith("GPUNODE:") }
+            if (idx >= 0 && idx + 1 < lines.size) {
+                val path = lines[idx].removePrefix("GPUNODE:").trim()
+                val value = lines[idx + 1].trim()
+                val nums = Regex("-?\\d+").findAll(value).map { it.value.toLong() }.toList()
+                gpu = when {
+                    nums.isEmpty() -> null
+                    path.endsWith("gpubusy") && nums.size >= 2 && nums[1] > 0 ->
+                        ((nums[0] * 100L) / nums[1]).toInt()
+                    nums[0] > 100 -> ((nums[0] * 100L) / 255L).toInt()
+                    else -> nums[0].toInt()
+                }?.coerceIn(0, 100)
+                if (gpu != null) shellGpuPath = path
+            } else if (shellGpuPath != null) {
+                shellGpuPath = null // node vanished, search again next time
+            }
+        }
+        return cpu to gpu
+    }
+
+    /** Frame rate of the game surface from SurfaceFlinger present timestamps (the overlay's own FPS is not the game's). */
+    private suspend fun sampleGameFps(pkg: String): Int? {
+        val now = SystemClock.elapsedRealtime()
+        if (fpsLayer == null || fpsLayerPackage != pkg || now - fpsLayerAtMs > 15_000L) {
+            val list = backend.runShell("dumpsys SurfaceFlinger --list")
+            val layers = list.output.lines().map { it.trim() }.filter {
+                it.contains(pkg) && !it.contains("Background", true) && !it.contains("Bounds") &&
+                    !it.contains("Splash", true) && !it.startsWith("Surface(")
+            }
+            fpsLayer = layers.firstOrNull { it.contains("SurfaceView") && it.contains("BLAST") }
+                ?: layers.firstOrNull { it.contains("SurfaceView") }
+                ?: layers.lastOrNull()
+            fpsLayerPackage = pkg
+            fpsLayerAtMs = now
+        }
+        val layer = fpsLayer ?: return null
+        val res = backend.runShell("dumpsys SurfaceFlinger --latency ${shellQuote(layer)}")
+        if (!res.isSuccess) return null
+        val times = res.output.lines().drop(1).mapNotNull { line ->
+            val cols = line.trim().split(Regex("\\s+"))
+            if (cols.size < 3) return@mapNotNull null
+            cols[1].toLongOrNull()?.takeIf { it > 0L && it != Long.MAX_VALUE }
+        }.sorted()
+        if (times.size < 2) return null
+        val newest = times.last()
+        val window = times.filter { it >= newest - 1_000_000_000L }
+        if (window.size < 2) return null
+        val spanNs = (window.last() - window.first()).coerceAtLeast(1L)
+        return (((window.size - 1) * 1_000_000_000L) / spanNs).toInt().coerceIn(1, 240)
     }
 
     private fun sampleCpuLoadFast(): Pair<Int?, String?> {
@@ -323,7 +484,8 @@ class HardwareMetricsSampler(
     suspend fun probeLatencyEndpoint(endpointInput: String): Int? = withContext(Dispatchers.IO) {
         val clean = endpointInput.trim().removePrefix("https://").removePrefix("http://").substringBefore("/")
         if (clean.isEmpty()) return@withContext null
-        val port = if (clean.contains(":")) clean.substringAfter(":").toIntOrNull() ?: 53 else 53
+        val isIpLiteral = clean.substringBefore(":").all { it.isDigit() || it == '.' }
+        val port = if (clean.contains(":")) clean.substringAfter(":").toIntOrNull() ?: 53 else if (isIpLiteral) 53 else 443
         val host = clean.substringBefore(":")
         val latency = runCatching {
             val start = SystemClock.elapsedRealtime()

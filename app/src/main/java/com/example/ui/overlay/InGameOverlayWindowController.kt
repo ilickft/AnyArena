@@ -131,7 +131,8 @@ class InGameOverlayWindowController(
     private val sampler: HardwareMetricsSampler,
     private val safetyNet: SafetyNetAndSessionEngine,
     private val windows: FloatingWindowController,
-    private val capture: CaptureController
+    private val capture: CaptureController,
+    private val backend: com.example.system.PrivilegedBackend
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -186,6 +187,111 @@ class InGameOverlayWindowController(
     private val _panelStatusBanner = MutableStateFlow<String?>(null)
     private val _sevenDayPlaytimeMinutes = MutableStateFlow(0)
     private var lastObservedSessionPkg: String? = null
+
+
+    // ---------------------------------------------------------------------------------------------
+    // Extra sidebar tools (customisable Tools tab): DND, flashlight, mute, show touches, battery saver
+    // ---------------------------------------------------------------------------------------------
+
+    private data class ExtraToolState(
+        val dnd: Boolean = false,
+        val torch: Boolean = false,
+        val muted: Boolean = false,
+        val showTouches: Boolean = false,
+        val batterySaver: Boolean = false
+    )
+
+    private val _extraTools = MutableStateFlow(ExtraToolState())
+
+    private fun refreshExtraTools() {
+        ioScope.launch {
+            val cr = context.contentResolver
+            val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            val power = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            _extraTools.value = _extraTools.value.copy(
+                dnd = runCatching { Settings.Global.getInt(cr, "zen_mode", 0) != 0 }.getOrDefault(false),
+                muted = runCatching { audio.isStreamMute(android.media.AudioManager.STREAM_MUSIC) }.getOrDefault(false),
+                showTouches = runCatching { Settings.System.getInt(cr, "show_touches", 0) == 1 }.getOrDefault(false),
+                batterySaver = runCatching { power.isPowerSaveMode }.getOrDefault(false)
+            )
+        }
+    }
+
+    private fun shellSetting(command: String, needsShizukuText: String) {
+        ioScope.launch {
+            if (backend.state.value != com.example.system.ShizukuConnectionState.READY_BOUND) {
+                showPanelBanner(needsShizukuText)
+            } else {
+                backend.runShell(command)
+                refreshExtraTools()
+            }
+        }
+    }
+
+    private fun toggleTorch() {
+        ioScope.launch {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            val id = runCatching {
+                cm.cameraIdList.firstOrNull { cid ->
+                    val ch = cm.getCameraCharacteristics(cid)
+                    ch.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                        ch.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) ==
+                        android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK
+                }
+            }.getOrNull()
+            if (id == null) {
+                showPanelBanner("No flashlight on this device")
+            } else {
+                val next = !_extraTools.value.torch
+                val ok = runCatching { cm.setTorchMode(id, next) }.isSuccess
+                if (ok) _extraTools.value = _extraTools.value.copy(torch = next)
+            }
+        }
+    }
+
+    private fun buildSidebarExtras(state: ExtraToolState, brightness: Int): com.example.ui.overlay.SidebarExtras {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val maxVol = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return SidebarExtras(
+            dndOn = state.dnd,
+            torchOn = state.torch,
+            muted = state.muted,
+            showTouchesOn = state.showTouches,
+            batterySaverOn = state.batterySaver,
+            brightness = brightness,
+            volume = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / maxVol,
+            onToggleDnd = { shellSetting("settings put global zen_mode ${if (state.dnd) 0 else 1}", "Do Not Disturb needs Shizuku") },
+            onToggleTorch = { toggleTorch() },
+            onToggleMute = {
+                runCatching {
+                    audio.adjustStreamVolume(
+                        android.media.AudioManager.STREAM_MUSIC,
+                        android.media.AudioManager.ADJUST_TOGGLE_MUTE,
+                        0
+                    )
+                }
+                refreshExtraTools()
+            },
+            onToggleShowTouches = { shellSetting("settings put system show_touches ${if (state.showTouches) 0 else 1}", "Show touches needs Shizuku") },
+            onToggleBatterySaver = { shellSetting("settings put global low_power ${if (state.batterySaver) 0 else 1}", "Battery saver needs Shizuku") },
+            onBrightness = { value -> ioScope.launch { safetyNet.setSystemBrightness(value, lockManual = true) } },
+            onVolume = { fraction ->
+                audio.setStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    (fraction * maxVol).roundToInt().coerceIn(0, maxVol),
+                    0
+                )
+            },
+            onMediaKey = { code ->
+                runCatching {
+                    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+                    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+                }
+            }
+        )
+    }
+
+    fun currentLatencyEndpoint(): String = _currentSettings.value.latencyEndpoint
 
     fun currentHudSampleIntervalSec(): Int = _currentSettings.value.hudSampleIntervalSec
 
@@ -1229,6 +1335,7 @@ class InGameOverlayWindowController(
             scanHelperAppsInBackground()
         }
         ArenaSfx.init(context)
+        refreshExtraTools()
         ioScope.launch { capture.refreshRecordingState() }
         ArenaSfx.panelOpen()
         _isPanelOpen.value = true
@@ -1279,6 +1386,7 @@ class InGameOverlayWindowController(
                 val hudOn by _hudVisible.collectAsState()
                 val notesOn by _notesVisible.collectAsState()
                 val swOn by _stopwatchVisible.collectAsState()
+                val extraState by _extraTools.collectAsState()
                 val sessionStartMs by safetyNet.activeSessionStartMs.collectAsState()
                 val sevenDayMins by _sevenDayPlaytimeMinutes.collectAsState()
                 val banner by _panelStatusBanner.collectAsState()
@@ -1525,6 +1633,11 @@ class InGameOverlayWindowController(
                         },
                         onShowUnavailableReason = { reason ->
                             showPanelBanner(reason)
+                        },
+                        extras = buildSidebarExtras(extraState, safetyNet.readCurrentBrightness0to255()),
+                        toolLayoutCsv = cfg.toolLayoutCsv,
+                        onSaveToolLayout = { csv ->
+                            ioScope.launch { preferences.updateSettings { it.copy(toolLayoutCsv = csv) } }
                         }
                     )
                 }
@@ -1574,9 +1687,9 @@ class InGameOverlayWindowController(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val radiusPx = when (_currentSettings.value.blurLevel) {
                     com.example.ui.theme.ArenaBlurLevel.OFF -> 0
-                    com.example.ui.theme.ArenaBlurLevel.LOW -> 24
-                    com.example.ui.theme.ArenaBlurLevel.MEDIUM -> 44
-                    com.example.ui.theme.ArenaBlurLevel.HIGH -> 68
+                    com.example.ui.theme.ArenaBlurLevel.LOW -> 40
+                    com.example.ui.theme.ArenaBlurLevel.MEDIUM -> 70
+                    com.example.ui.theme.ArenaBlurLevel.HIGH -> 100
                 }
                 runCatching { blurBehindRadius = radiusPx }
             }
