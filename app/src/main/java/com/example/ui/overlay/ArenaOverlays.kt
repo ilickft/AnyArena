@@ -244,7 +244,8 @@ fun GameAssistantSidebarOverlayWindow(
     onShowUnavailableReason: (String) -> Unit,
     extras: SidebarExtras = SidebarExtras.EMPTY,
     toolLayoutCsv: String? = null,
-    onSaveToolLayout: (String) -> Unit = {}
+    onSaveToolLayout: (String) -> Unit = {},
+    recentWindowAppsCsv: String? = null
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
@@ -252,6 +253,8 @@ fun GameAssistantSidebarOverlayWindow(
     val density = LocalDensity.current
 
     var selectedTab by remember { mutableStateOf(SidebarAssistantTab.TOOLS) }
+    var customizeOpen by remember { mutableStateOf(false) }
+    var customizeTiles by remember { mutableStateOf<List<AssistantToolTileDef>>(emptyList()) }
     var showWindowsLauncherTray by remember { mutableStateOf(false) }
     var showManageWindowApps by remember { mutableStateOf(false) }
     var windowsSearchQuery by remember { mutableStateOf("") }
@@ -372,6 +375,19 @@ fun GameAssistantSidebarOverlayWindow(
             .arenaTapSound()
             .testTag("in_game_sidebar_overlay_root")
     ) {
+        if (customizeOpen) {
+            // Full-screen Customize interface; sits above everything else in the panel window.
+            Box(modifier = Modifier.fillMaxSize().zIndex(10f)) {
+                SidebarCustomizeScreen(
+                    baseTiles = customizeTiles,
+                    extras = extras,
+                    layoutCsv = toolLayoutCsv,
+                    onSaveLayout = onSaveToolLayout,
+                    onUnavailable = onShowUnavailableReason,
+                    onDone = { customizeOpen = false }
+                )
+            }
+        }
         // Full-screen outside-tap catcher: consumes tap and closes panel so touch NEVER reaches the game (Addendum 6.3)
         Box(
             modifier = Modifier
@@ -532,8 +548,7 @@ fun GameAssistantSidebarOverlayWindow(
                                 when {
                                     showWindowsLauncherTray -> {
                                         SidebarWindowsLauncherTray(
-                                            searchQuery = windowsSearchQuery,
-                                            onSearchQueryChange = { windowsSearchQuery = it },
+                                            recentPackages = recentWindowAppsCsv.orEmpty().split(',').filter { it.isNotBlank() },
                                             pinnedApps = pinnedWindowApps,
                                             allHelperApps = helperAppCandidates,
                                             floatingWindowMode = floatingWindowMode,
@@ -606,7 +621,11 @@ fun GameAssistantSidebarOverlayWindow(
                                             extras = extras,
                                             layoutCsv = toolLayoutCsv,
                                             onSaveLayout = onSaveToolLayout,
-                                            onUnavailable = onShowUnavailableReason
+                                            onUnavailable = onShowUnavailableReason,
+                                            onRequestCustomize = {
+                                                customizeTiles = tools
+                                                customizeOpen = true
+                                            }
                                         )
                                     }
 
@@ -1708,8 +1727,7 @@ internal fun AssistantGridTile(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SidebarWindowsLauncherTray(
-    searchQuery: String,
-    onSearchQueryChange: (String) -> Unit,
+    recentPackages: List<String>,
     pinnedApps: List<GameEntity>,
     allHelperApps: List<InstalledAppCandidate>,
     floatingWindowMode: FloatingWindowMode,
@@ -1721,15 +1739,12 @@ private fun SidebarWindowsLauncherTray(
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
 
-    val filteredApps = remember(searchQuery, allHelperApps) {
-        if (searchQuery.isBlank()) {
-            allHelperApps
-        } else {
-            allHelperApps.filter {
-                it.title.contains(searchQuery, ignoreCase = true) ||
-                    it.packageName.contains(searchQuery, ignoreCase = true)
-            }
-        }
+    // Only the 4 most recent floating apps (topped up with pinned apps), not the whole app list.
+    val filteredApps = remember(recentPackages, pinnedApps, allHelperApps) {
+        val byPackage = allHelperApps.associateBy { it.packageName }
+        val fromRecent = recentPackages.mapNotNull { byPackage[it] }
+        val fromPinned = pinnedApps.mapNotNull { byPackage[it.packageName] }
+        (fromRecent + fromPinned).distinctBy { it.packageName }.take(4)
     }
 
     Column(
@@ -1742,7 +1757,7 @@ private fun SidebarWindowsLauncherTray(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Floating Windows Launcher",
+                text = "Floating Windows",
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.textPrimary
             )
@@ -1799,21 +1814,6 @@ private fun SidebarWindowsLauncherTray(
                 )
             }
         }
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChange,
-            placeholder = { Text("Search helper apps...", style = MaterialTheme.typography.bodySmall) },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-            },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
 
         Text(
             text = "Tap to open floating window • Long-press for new window",

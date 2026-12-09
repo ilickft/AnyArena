@@ -291,6 +291,23 @@ class InGameOverlayWindowController(
         )
     }
 
+    private suspend fun recordRecentWindowApp(pkg: String) {
+        preferences.updateSettings { cfg ->
+            val next = (listOf(pkg) + cfg.recentWindowAppsCsv.orEmpty().split(',').filter { it.isNotBlank() && it != pkg })
+                .take(4)
+                .joinToString(",")
+            cfg.copy(recentWindowAppsCsv = next)
+        }
+    }
+
+    /** Display size / density / rotation changed: keep the handle and floating window chrome in place. */
+    fun onDisplayChanged() {
+        mainScope.launch {
+            updateHandleWindowPositionFromSettings(_currentSettings.value)
+            syncFloatingWindowOverlays()
+        }
+    }
+
     fun currentLatencyEndpoint(): String = _currentSettings.value.latencyEndpoint
 
     fun currentHudSampleIntervalSec(): Int = _currentSettings.value.hudSampleIntervalSec
@@ -1472,6 +1489,7 @@ class InGameOverlayWindowController(
                             // Addendum 7.2 & 7.6: Close panel, wait ~180 ms, launch in selected floating window mode
                             closeSidebarPanel()
                             ioScope.launch {
+                                recordRecentWindowApp(pkg)
                                 val resMsg = windows.launchFloatingApp(
                                     packageName = pkg,
                                     title = title,
@@ -1482,7 +1500,9 @@ class InGameOverlayWindowController(
                                     reduceMotion = cfg.motionSpeed == com.example.ui.theme.ArenaMotionSpeed.OFF,
                                     preferredMode = cfg.floatingWindowMode,
                                     defaultPresetName = cfg.defaultWindowPresetName,
-                                    useTaskbarTrampolineHack = cfg.taskbarFreeformHackEnabled
+                                    useTaskbarTrampolineHack = cfg.taskbarFreeformHackEnabled,
+                                    rememberPosition = cfg.rememberWindowPosition,
+                                    rememberSize = cfg.rememberWindowSize
                                 )
                                 showPanelBanner(resMsg)
                             }
@@ -1636,6 +1656,7 @@ class InGameOverlayWindowController(
                         },
                         extras = buildSidebarExtras(extraState, safetyNet.readCurrentBrightness0to255()),
                         toolLayoutCsv = cfg.toolLayoutCsv,
+                        recentWindowAppsCsv = cfg.recentWindowAppsCsv,
                         onSaveToolLayout = { csv ->
                             ioScope.launch { preferences.updateSettings { it.copy(toolLayoutCsv = csv) } }
                         }

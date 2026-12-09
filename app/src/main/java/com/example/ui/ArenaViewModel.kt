@@ -58,6 +58,7 @@ enum class SettingsSubPage {
     FOCUS,
     CAPTURE,
     PRIVILEGED_ACCESS,
+    ADVANCED,
     SAFETY_RESTORE,
     BACKUP,
     ABOUT_LICENCES
@@ -572,20 +573,29 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
             graph.overlayController.ensureObservingSession()
             graph.overlayController.setHudVisible(effectiveProfile.hudEnabled)
             _hudOverlayVisible.value = effectiveProfile.hudEnabled
-            safetyNet.startSessionAndApplyProfile(game.packageName, game.title, effectiveProfile)
-            dao.upsertGame(game.copy(lastPlayedMs = System.currentTimeMillis()))
-            showBanner("Game mode on • ${effectiveProfile.summaryTags().take(2).joinToString(" • ")}")
-
-            delay(250L)
-            runCatching {
-                val pm = getApplication<Application>().packageManager
-                val launchIntent = pm.getLaunchIntentForPackage(game.packageName)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                }
-                if (launchIntent != null) {
-                    getApplication<Application>().startActivity(launchIntent)
+            val launchGame = {
+                runCatching {
+                    val pm = getApplication<Application>().packageManager
+                    val launchIntent = pm.getLaunchIntentForPackage(game.packageName)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    }
+                    if (launchIntent != null) {
+                        getApplication<Application>().startActivity(launchIntent)
+                    }
                 }
             }
+            if (effectiveProfile.resolutionPreset == "OFF") {
+                // Native resolution: nothing has to change before the game starts, so launch it right away and
+                // apply the rest of the profile while it loads.
+                launchGame()
+                safetyNet.startSessionAndApplyProfile(game.packageName, game.title, effectiveProfile)
+            } else {
+                // A resolution change must land before the game's first frame, otherwise it would relayout.
+                safetyNet.startSessionAndApplyProfile(game.packageName, game.title, effectiveProfile)
+                launchGame()
+            }
+            dao.upsertGame(game.copy(lastPlayedMs = System.currentTimeMillis()))
+            showBanner("Game mode on • ${effectiveProfile.summaryTags().take(2).joinToString(" • ")}")
         }
     }
 

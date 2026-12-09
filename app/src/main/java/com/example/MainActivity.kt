@@ -13,6 +13,13 @@ import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -190,7 +197,25 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
         motionSpeed = settings.motionSpeed
     ) {
         Box(modifier = Modifier.fillMaxSize().arenaTapSound()) {
-            when (rootScreen) {
+            AnimatedContent(
+                targetState = rootScreen,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    val iconOrigin = TransformOrigin(0.96f, 0.1f) // the settings icon in the launcher header
+                    val spec = spring<Float>(dampingRatio = 0.82f, stiffness = 360f)
+                    when {
+                        targetState == ArenaRootScreen.SETTINGS ->
+                            (fadeIn(tween(240)) + scaleIn(initialScale = 0.78f, transformOrigin = iconOrigin, animationSpec = spec)) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(targetScale = 1.08f, transformOrigin = iconOrigin, animationSpec = spec))
+                        initialState == ArenaRootScreen.SETTINGS ->
+                            (fadeIn(tween(220)) + scaleIn(initialScale = 1.08f, transformOrigin = iconOrigin, animationSpec = spec)) togetherWith
+                                (fadeOut(tween(180)) + scaleOut(targetScale = 0.78f, transformOrigin = iconOrigin, animationSpec = spec))
+                        else -> fadeIn(tween(240)) togetherWith fadeOut(tween(240))
+                    }
+                },
+                label = "root_screen"
+            ) { screen ->
+            when (screen) {
                 ArenaRootScreen.INTRO_ANIMATION -> {
                     ColdStartIntroScreen(
                         launchAnimationEnabled = settings.launchAnimationEnabled,
@@ -326,6 +351,7 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
                         onImportJson = { viewModel.importProfilesFromJson(it) }
                     )
                 }
+            }
             }
 
             // Note: InGameEdgeSidebarOverlay and DraggableLiveHudOverlay (Stats Overlay) are NEVER composed

@@ -1,4 +1,4 @@
-name: Build & Release Signed + Debug APK (v1.3.0)
+name: Build & Release Signed + Debug APK (v1.4.0)
 
 on:
   push:
@@ -12,18 +12,18 @@ on:
       release_tag:
         description: "Release tag to publish"
         required: false
-        default: "v1.3.0"
+        default: "v1.4.0"
 
 permissions:
   contents: write
 
 env:
-  APP_VERSION: "1.3.0"
-  RELEASE_TAG: "v1.3.0"
+  APP_VERSION: "1.4.0"
+  RELEASE_TAG: "v1.4.0"
 
 jobs:
   build-and-release:
-    name: Build Signed & Debug APK v1.3.0 & Publish Release
+    name: Build Signed & Debug APK v1.4.0 & Publish Release
     runs-on: ubuntu-latest
 
     steps:
@@ -55,7 +55,7 @@ jobs:
       - name: Grant Execute Permission for Gradlew
         run: chmod +x ./gradlew
 
-      - name: Build Debug & Signed Release APKs (v1.3.0)
+      - name: Build Debug & Signed Release APKs (v1.4.0)
         run: ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Collect & Verify Signed + Debug APKs
@@ -86,27 +86,34 @@ jobs:
       - name: Upload Signed & Debug APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: AnyArena-v1.3.0-APKs
+          name: AnyArena-v1.4.0-APKs
           path: |
-            release-artifacts/AnyArena-v1.3.0-signed-release.apk
-            release-artifacts/AnyArena-v1.3.0-debug.apk
+            release-artifacts/AnyArena-v1.4.0-signed-release.apk
+            release-artifacts/AnyArena-v1.4.0-debug.apk
             release-artifacts/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Publish GitHub Release v1.3.0 (Signed & Debug APKs)
+      - name: Publish GitHub Release v1.4.0 (Signed & Debug APKs)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || env.RELEASE_TAG }}
-          name: "AnyArena v1.3.0"
+          name: "AnyArena v1.4.0"
           body: |
-            ## AnyArena v1.3.0 Release
+            ## AnyArena v1.4.0 Release
 
             ### Included APK Builds
-            - **`AnyArena-v1.3.0-signed-release.apk`** — Production signed release build (`versionCode 11`, `versionName 1.3.0`).
-            - **`AnyArena-v1.3.0-debug.apk`** — Debug build signed with the shared AnyArena key (`versionCode 11`, `versionName 1.3.0`).
+            - **`AnyArena-v1.4.0-signed-release.apk`** — Production signed release build (`versionCode 12`, `versionName 1.4.0`).
+            - **`AnyArena-v1.4.0-debug.apk`** — Debug build signed with the shared AnyArena key (`versionCode 12`, `versionName 1.4.0`).
             - **`SHA256SUMS.txt`** — SHA-256 checksums for both APK packages.
 
-            ### Highlights in v1.3.0
+            ### Highlights in v1.4.0
+            - **Screen recorder**: MediaProjection recorder with sound (system / mic / both), fps, bitrate and resolution settings (Settings > Capture). Shell recorder remains as fallback.
+            - **Floating windows**: closed windows no longer count toward the limit, library apps can open as windows, remember position and size are separate options, Windows tray shows the 4 most recent apps.
+            - **Virtual display**: fullscreen apps with a phone-like density; disabled while Force desktop mode is on.
+            - **Launch**: faster game launch at native resolution.
+            - **Sidebar**: full-screen Customize interface.
+            - **Advanced settings**: experimental options and custom native resolution / density.
+            - **Layout**: UI ignores the system font size; handle and windows re-place on display changes. Smoother settings open animation.
             - **Virtual display windows**: real touch input (injected through the Shizuku service) and a debounced, glitch-free resize.
             - **Stats**: CPU / GPU load via Shizuku fallbacks, game frame rate from SurfaceFlinger, automatic network latency probe.
             - **Sidebar**: customizable Tools tab (add / remove tools and widgets, min 7), new tools (DND, flashlight, mute, show touches, battery saver) and widgets (brightness, volume, media).
@@ -129,8 +136,8 @@ jobs:
             - **Immersive launcher**: status bar and navigation bar are hidden on the launcher.
             - **Sidebar ignores the notch**: the in-game edge handle now sits at the true screen edge, like built-in game bars.
           files: |
-            release-artifacts/AnyArena-v1.3.0-signed-release.apk
-            release-artifacts/AnyArena-v1.3.0-debug.apk
+            release-artifacts/AnyArena-v1.4.0-signed-release.apk
+            release-artifacts/AnyArena-v1.4.0-debug.apk
             release-artifacts/SHA256SUMS.txt
           draft: false
           prerelease: false

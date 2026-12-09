@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -108,29 +109,26 @@ internal fun SidebarToolsTab(
     extras: SidebarExtras,
     layoutCsv: String?,
     onSaveLayout: (String) -> Unit,
-    onUnavailable: (String) -> Unit
+    onUnavailable: (String) -> Unit,
+    onRequestCustomize: () -> Unit = {}
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
-    var customize by remember { mutableStateOf(false) }
 
     val tileById = (baseTiles + extraTiles(extras)).associateBy { it.id }
     val widgetById = WIDGET_ITEMS.associateBy { it.id }
     val enabledIds = (layoutCsv?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: DEFAULT_LAYOUT)
         .filter { it in tileById || it in widgetById }
         .distinct()
-    val disabledIds = (tileById.keys + widgetById.keys).filter { it !in enabledIds }
 
-    fun save(ids: List<String>) = onSaveLayout(ids.joinToString(","))
-
-    if (!customize) {
+    run {
         val widgets = enabledIds.mapNotNull { widgetById[it] }
         val tiles = enabledIds.mapNotNull { tileById[it] } + AssistantToolTileDef(
             id = "customize",
             label = "Customize",
             icon = Icons.Default.Tune,
             isToggle = false,
-            onClick = { customize = true }
+            onClick = onRequestCustomize
         )
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -156,49 +154,6 @@ internal fun SidebarToolsTab(
                         }
                     }
                     repeat(3 - row.size) { Spacer(modifier = Modifier.weight(1f)) }
-                }
-            }
-        }
-    } else {
-        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(dimens.xs)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Customize", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                    Text(
-                        "Tap to add or remove. Keep at least $MIN_ITEMS items.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary
-                    )
-                }
-                Text(
-                    text = "Done",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onAccent,
-                    modifier = Modifier
-                        .clip(ArenaTheme.shapes.pillShape)
-                        .background(colors.accent)
-                        .clickable { customize = false }
-                        .padding(horizontal = dimens.md, vertical = 6.dp)
-                )
-            }
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(dimens.xs)
-            ) {
-                item { SectionLabel("Active (${enabledIds.size})") }
-                items(enabledIds.chunked(3), key = { "on_" + it.joinToString("|") }) { row ->
-                    CustomizeRow(row, tileById, widgetById, badgeAdd = false) { id ->
-                        if (enabledIds.size > MIN_ITEMS) save(enabledIds - id) else onUnavailable("Keep at least $MIN_ITEMS items")
-                    }
-                }
-                item { SectionLabel("Add more") }
-                items(disabledIds.chunked(3), key = { "off_" + it.joinToString("|") }) { row ->
-                    CustomizeRow(row, tileById, widgetById, badgeAdd = true) { id -> save(enabledIds + id) }
                 }
             }
         }
@@ -305,6 +260,122 @@ private fun MediaWidget(onKey: (Int) -> Unit) {
         }
         IconButton(onClick = { onKey(android.view.KeyEvent.KEYCODE_MEDIA_NEXT) }) {
             Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = colors.textPrimary)
+        }
+    }
+}
+
+/**
+ * Full-screen Customize interface (like the OEM game bars): the current tools on the left, and on the right the
+ * list of music controller, brightness, volume and basic tools to add. Needs at least [MIN_ITEMS] active items.
+ */
+@Composable
+internal fun SidebarCustomizeScreen(
+    baseTiles: List<AssistantToolTileDef>,
+    extras: SidebarExtras,
+    layoutCsv: String?,
+    onSaveLayout: (String) -> Unit,
+    onUnavailable: (String) -> Unit,
+    onDone: () -> Unit
+) {
+    val colors = ArenaTheme.colors
+    val dimens = ArenaTheme.dimens
+    val tileById = (baseTiles + extraTiles(extras)).associateBy { it.id }
+    val widgetById = WIDGET_ITEMS.associateBy { it.id }
+    val enabledIds = (layoutCsv?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: DEFAULT_LAYOUT)
+        .filter { it in tileById || it in widgetById }
+        .distinct()
+    val disabledIds = (tileById.keys + widgetById.keys).filter { it !in enabledIds }
+    fun save(ids: List<String>) = onSaveLayout(ids.joinToString(","))
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(enabled = true, onClick = {})
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(dimens.lg),
+            horizontalArrangement = Arrangement.spacedBy(dimens.lg)
+        ) {
+            // Left: current layout preview with remove badges
+            Column(
+                modifier = Modifier
+                    .weight(0.42f)
+                    .fillMaxHeight()
+                    .clip(ArenaTheme.shapes.sheetShape)
+                    .background(colors.surfaceGlass)
+                    .padding(dimens.md),
+                verticalArrangement = Arrangement.spacedBy(dimens.xs)
+            ) {
+                Text("Your toolbox (${enabledIds.size})", style = MaterialTheme.typography.labelLarge, color = colors.textPrimary)
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(dimens.xs)
+                ) {
+                    items(enabledIds.chunked(3), key = { "on_" + it.joinToString("|") }) { row ->
+                        CustomizeRow(row, tileById, widgetById, badgeAdd = false) { id ->
+                            if (enabledIds.size > MIN_ITEMS) save(enabledIds - id) else onUnavailable("Keep at least $MIN_ITEMS items")
+                        }
+                    }
+                }
+            }
+            // Right: Customize page
+            Column(
+                modifier = Modifier
+                    .weight(0.58f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(dimens.sm)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Customize", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(
+                            "Tap to add tools and widgets. You need at least $MIN_ITEMS items.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.7f)
+                        )
+                    }
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onAccent,
+                        modifier = Modifier
+                            .clip(ArenaTheme.shapes.pillShape)
+                            .background(colors.accent)
+                            .clickable(onClick = onDone)
+                            .padding(horizontal = dimens.xl, vertical = dimens.sm)
+                    )
+                }
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(dimens.xs)
+                ) {
+                    val widgetsToAdd = disabledIds.filter { it in widgetById }
+                    val toolsToAdd = disabledIds.filter { it in tileById }
+                    if (widgetsToAdd.isNotEmpty()) {
+                        item { SectionLabel("Widgets") }
+                        items(widgetsToAdd.chunked(3), key = { "w_" + it.joinToString("|") }) { row ->
+                            CustomizeRow(row, tileById, widgetById, badgeAdd = true) { id -> save(enabledIds + id) }
+                        }
+                    }
+                    if (toolsToAdd.isNotEmpty()) {
+                        item { SectionLabel("Basic settings") }
+                        items(toolsToAdd.chunked(3), key = { "t_" + it.joinToString("|") }) { row ->
+                            CustomizeRow(row, tileById, widgetById, badgeAdd = true) { id -> save(enabledIds + id) }
+                        }
+                    }
+                    if (widgetsToAdd.isEmpty() && toolsToAdd.isEmpty()) {
+                        item { Text("Everything is already added.", color = Color.White.copy(alpha = 0.7f)) }
+                    }
+                }
+            }
         }
     }
 }

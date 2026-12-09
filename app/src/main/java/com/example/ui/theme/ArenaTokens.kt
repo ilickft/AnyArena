@@ -466,7 +466,12 @@ fun ArenaThemeProvider(
         color = arenaColors.textPrimary
     )
 
+    // Layouts must not break when the user changes the system font size: keep fontScale at 1 for all AnyArena UI.
+    val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+    val fixedDensity = androidx.compose.ui.unit.Density(baseDensity.density, 1f)
+
     CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalDensity provides fixedDensity,
         LocalArenaColors provides arenaColors,
         LocalArenaDimensions provides ArenaDimensions(),
         LocalArenaShapes provides shapes,

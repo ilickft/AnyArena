@@ -157,8 +157,18 @@ class SafetyNetAndSessionEngine(
                     commands.add("wm density $densityPart")
                 }
             } else {
-                commands.add("wm size reset")
-                commands.add("wm density reset")
+                // Native: only reset when an override really exists. A blind `wm size reset` reconfigures the
+                // display (and delays the launch) even when nothing was changed.
+                if (nativeWidth > 0 && nativeHeight > 0) {
+                    commands.add("if ! wm size | grep -q '${nativeWidth}x$nativeHeight'; then ${nativeSizeCommand()}; fi")
+                } else {
+                    commands.add("if wm size | grep -q Override; then wm size reset; fi")
+                }
+                if (nativeDensity > 0) {
+                    commands.add("if ! wm density | grep -q '$nativeDensity'; then ${nativeDensityCommand()}; fi")
+                } else {
+                    commands.add("if wm density | grep -q Override; then wm density reset; fi")
+                }
             }
         }
 
@@ -279,8 +289,11 @@ class SafetyNetAndSessionEngine(
         if (shizukuReady) {
             // Some ROMs (OxygenOS / ColorOS / Realme UI, sometimes MIUI) leave the display in the wrong rotation after
             // a resolution change or ignore the app's orientation request while auto-rotate is off.
-            if (resolutionChanged) kotlinx.coroutines.delay(450L)
-            enforceAppOrientation(packageName, profile)
+            // Runs in the background so it never delays the game launch.
+            orientationScope.launch {
+                if (resolutionChanged) kotlinx.coroutines.delay(450L)
+                enforceAppOrientation(packageName, profile)
+            }
         }
 
         // 5. Wi-Fi Low-Latency Lock
@@ -351,6 +364,19 @@ class SafetyNetAndSessionEngine(
         )
     }
 
+    /** Custom "native" display from Advanced settings (0 = let Android decide / reset). */
+    @Volatile var nativeWidth: Int = 0
+    @Volatile var nativeHeight: Int = 0
+    @Volatile var nativeDensity: Int = 0
+
+    private fun nativeSizeCommand(): String =
+        if (nativeWidth > 0 && nativeHeight > 0) "wm size ${nativeWidth}x$nativeHeight" else "wm size reset"
+
+    private fun nativeDensityCommand(): String =
+        if (nativeDensity > 0) "wm density $nativeDensity" else "wm density reset"
+
+    private val orientationScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
     private enum class AppOrientation { LANDSCAPE, PORTRAIT, UNSPECIFIED }
 
     /** Orientation the game asks for in its manifest (launcher activity). */
@@ -411,12 +437,12 @@ class SafetyNetAndSessionEngine(
             if (snap.originalWmSizeOverride.isNotBlank()) {
                 commands.add("wm size ${snap.originalWmSizeOverride}")
             } else {
-                commands.add("wm size reset")
+                commands.add(nativeSizeCommand())
             }
             if (snap.originalWmDensityOverride.isNotBlank()) {
                 commands.add("wm density ${snap.originalWmDensityOverride}")
             } else {
-                commands.add("wm density reset")
+                commands.add(nativeDensityCommand())
             }
             if (snap.originalHeadsUpEnabled != -1) {
                 commands.add("settings put global heads_up_notifications_enabled ${snap.originalHeadsUpEnabled}")

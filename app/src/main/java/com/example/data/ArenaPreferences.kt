@@ -26,6 +26,9 @@ enum class LibrarySortOrder { RECENT, PLAYTIME, AZ, MANUAL }
 /** Whether AnyArena draws its own header/handles on floating windows. AUTO hides them when Android desktop mode already provides a window header. */
 enum class OwnHeaderMode { AUTO, OFF, ON }
 
+/** Audio captured into screen recordings. */
+enum class RecordAudioSource { OFF, SYSTEM, MIC, BOTH }
+
 enum class FloatingWindowMode(val title: String, val subtitle: String) {
     TASKBAR_FREEFORM(
         title = "Taskbar Style (Native Freeform)",
@@ -61,6 +64,19 @@ data class ArenaAppSettings(
     val defaultWindowPresetName: String = "PORTRAIT_PANEL",
     val showTaskbarControlPill: Boolean = true,
     val ownHeaderMode: OwnHeaderMode = OwnHeaderMode.AUTO,
+    // Screen recording (configured in the launcher)
+    val recFps: Int = 60,
+    val recBitrateMbps: Int = 16,
+    val recResolutionPercent: Int = 100,
+    val recAudioSource: RecordAudioSource = RecordAudioSource.SYSTEM,
+    // Advanced: custom "native" display (0 = detect automatically)
+    val nativeWidth: Int = 0,
+    val nativeHeight: Int = 0,
+    val nativeDensity: Int = 0,
+    /** Last floating-window apps (most recent first, max 4). */
+    val recentWindowAppsCsv: String? = null,
+    val rememberWindowPosition: Boolean = true,
+    val rememberWindowSize: Boolean = true,
     /** Ordered ids of the tools / widgets shown in the sidebar Tools tab; null = defaults. */
     val toolLayoutCsv: String? = null,
     /** Bit set = that launcher stat is hidden (see HomeStat). Hidden stats are not polled. */
@@ -128,6 +144,16 @@ class ArenaPreferences(private val context: Context) {
         val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset_v2")
         val SHOW_TASKBAR_PILL = booleanPreferencesKey("show_taskbar_pill")
         val OWN_HEADER_MODE = stringPreferencesKey("own_header_mode")
+        val REC_FPS = intPreferencesKey("rec_fps")
+        val REC_BITRATE = intPreferencesKey("rec_bitrate_mbps")
+        val REC_SCALE = intPreferencesKey("rec_scale_percent")
+        val REC_AUDIO = stringPreferencesKey("rec_audio_source")
+        val NATIVE_W = intPreferencesKey("native_width")
+        val NATIVE_H = intPreferencesKey("native_height")
+        val NATIVE_DPI = intPreferencesKey("native_density")
+        val RECENT_WINDOW_APPS = stringPreferencesKey("recent_window_apps")
+        val REMEMBER_WINDOW_POS = booleanPreferencesKey("remember_window_pos")
+        val REMEMBER_WINDOW_SIZE = booleanPreferencesKey("remember_window_size")
         val TOOL_LAYOUT = stringPreferencesKey("tool_layout_csv")
         val HOME_STATS_HIDDEN = intPreferencesKey("home_stats_hidden_mask")
         val ALWAYS_ON_SIDEBAR = booleanPreferencesKey("always_on_sidebar")
@@ -189,6 +215,16 @@ class ArenaPreferences(private val context: Context) {
             videoAppsCsv = prefs[Keys.VIDEO_APPS],
             homeStatsHiddenMask = prefs[Keys.HOME_STATS_HIDDEN] ?: 0,
             toolLayoutCsv = prefs[Keys.TOOL_LAYOUT],
+            recentWindowAppsCsv = prefs[Keys.RECENT_WINDOW_APPS],
+            rememberWindowPosition = prefs[Keys.REMEMBER_WINDOW_POS] ?: true,
+            rememberWindowSize = prefs[Keys.REMEMBER_WINDOW_SIZE] ?: true,
+            recFps = prefs[Keys.REC_FPS] ?: 60,
+            recBitrateMbps = prefs[Keys.REC_BITRATE] ?: 16,
+            recResolutionPercent = prefs[Keys.REC_SCALE] ?: 100,
+            recAudioSource = runCatching { RecordAudioSource.valueOf(prefs[Keys.REC_AUDIO] ?: "SYSTEM") }.getOrDefault(RecordAudioSource.SYSTEM),
+            nativeWidth = prefs[Keys.NATIVE_W] ?: 0,
+            nativeHeight = prefs[Keys.NATIVE_H] ?: 0,
+            nativeDensity = prefs[Keys.NATIVE_DPI] ?: 0,
             ownHeaderMode = runCatching { OwnHeaderMode.valueOf(prefs[Keys.OWN_HEADER_MODE] ?: "AUTO") }.getOrDefault(OwnHeaderMode.AUTO),
             taskbarFreeformHackEnabled = prefs[Keys.TASKBAR_FREEFORM_HACK] ?: true,
             maxFloatingWindows = prefs[Keys.MAX_WINDOWS] ?: 3,
@@ -278,6 +314,17 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.DEFAULT_WINDOW_PRESET] = updated.defaultWindowPresetName
             prefs[Keys.SHOW_TASKBAR_PILL] = updated.showTaskbarControlPill
             prefs[Keys.OWN_HEADER_MODE] = updated.ownHeaderMode.name
+            prefs[Keys.REC_FPS] = updated.recFps
+            prefs[Keys.REC_BITRATE] = updated.recBitrateMbps
+            prefs[Keys.REC_SCALE] = updated.recResolutionPercent
+            prefs[Keys.REC_AUDIO] = updated.recAudioSource.name
+            prefs[Keys.NATIVE_W] = updated.nativeWidth
+            prefs[Keys.NATIVE_H] = updated.nativeHeight
+            prefs[Keys.NATIVE_DPI] = updated.nativeDensity
+            val recentCsv = updated.recentWindowAppsCsv
+            if (recentCsv == null) prefs.remove(Keys.RECENT_WINDOW_APPS) else prefs[Keys.RECENT_WINDOW_APPS] = recentCsv
+            prefs[Keys.REMEMBER_WINDOW_POS] = updated.rememberWindowPosition
+            prefs[Keys.REMEMBER_WINDOW_SIZE] = updated.rememberWindowSize
             val toolCsv = updated.toolLayoutCsv
             if (toolCsv == null) prefs.remove(Keys.TOOL_LAYOUT) else prefs[Keys.TOOL_LAYOUT] = toolCsv
             prefs[Keys.HOME_STATS_HIDDEN] = updated.homeStatsHiddenMask

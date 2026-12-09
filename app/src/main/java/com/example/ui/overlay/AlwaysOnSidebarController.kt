@@ -134,6 +134,11 @@ class AlwaysOnSidebarController(
         }
     }
 
+    /** Display size / density / rotation changed: re-place the handle. */
+    fun onDisplayChanged() {
+        mainScope.launch { repositionHandle(_settings.value) }
+    }
+
     fun stop() {
         watcher?.cancel()
         watcher = null
@@ -613,6 +618,11 @@ class AlwaysOnSidebarController(
         closePanel()
         val cfg = _settings.value
         ioScope.launch {
+            preferences.updateSettings { c ->
+                val next = (listOf(pkg) + c.recentWindowAppsCsv.orEmpty().split(',').filter { it.isNotBlank() && it != pkg })
+                    .take(4).joinToString(",")
+                c.copy(recentWindowAppsCsv = next)
+            }
             val message = windows.launchFloatingApp(
                 packageName = pkg,
                 title = title,
@@ -623,7 +633,9 @@ class AlwaysOnSidebarController(
                 reduceMotion = cfg.motionSpeed == ArenaMotionSpeed.OFF,
                 preferredMode = cfg.floatingWindowMode,
                 defaultPresetName = cfg.defaultWindowPresetName,
-                useTaskbarTrampolineHack = cfg.taskbarFreeformHackEnabled
+                useTaskbarTrampolineHack = cfg.taskbarFreeformHackEnabled,
+                rememberPosition = cfg.rememberWindowPosition,
+                rememberSize = cfg.rememberWindowSize
             )
             if (message.isNotBlank()) toast(message)
         }

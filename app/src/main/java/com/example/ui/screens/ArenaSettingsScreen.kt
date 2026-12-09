@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Info
@@ -66,6 +67,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.OwnHeaderMode
+import com.example.data.RecordAudioSource
 import com.example.data.ArenaAppSettings
 import com.example.data.LibrarySortOrder
 import com.example.data.LibraryViewMode
@@ -147,6 +149,7 @@ fun ArenaSettingsScreen(
             SettingsTopicItem(SettingsSubPage.FOCUS, Icons.Default.CenterFocusStrong, R.string.set_focus_title, R.string.set_focus_sub),
             SettingsTopicItem(SettingsSubPage.CAPTURE, Icons.Default.CameraAlt, R.string.set_capture_title, R.string.set_capture_sub),
             SettingsTopicItem(SettingsSubPage.PRIVILEGED_ACCESS, Icons.Default.Terminal, R.string.set_privileged_title, R.string.set_privileged_sub),
+            SettingsTopicItem(SettingsSubPage.ADVANCED, Icons.Default.Build, R.string.set_advanced_title, R.string.set_advanced_sub),
             SettingsTopicItem(SettingsSubPage.SAFETY_RESTORE, Icons.Default.Security, R.string.set_safety_title, R.string.set_safety_sub),
             SettingsTopicItem(SettingsSubPage.BACKUP, Icons.Default.Backup, R.string.set_backup_title, R.string.set_backup_sub),
             SettingsTopicItem(SettingsSubPage.ABOUT_LICENCES, Icons.Default.Info, R.string.set_about_title, R.string.set_about_sub)
@@ -706,12 +709,17 @@ fun ArenaSettingsScreen(
                         GlassInsetDivider()
 
                         GlassDropdownToggleItem(
-                            title = "Taskbar Freeform Workspace Hack (Transparent Trampoline)",
-                            subtitle = "Uses Taskbar's invisible freeform trampoline activity so apps reliably spawn in floating freeform over games.",
-                            checked = settings.taskbarFreeformHackEnabled,
-                            onCheckedChange = { enabled ->
-                                onUpdateSettings { it.copy(taskbarFreeformHackEnabled = enabled) }
-                            }
+                            title = "Remember Window Position",
+                            subtitle = "Reopen each app's floating window where you left it.",
+                            checked = settings.rememberWindowPosition,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(rememberWindowPosition = on) } }
+                        )
+                        GlassInsetDivider()
+                        GlassDropdownToggleItem(
+                            title = "Remember Window Size",
+                            subtitle = "Reopen each app's floating window at the size you left it. Independent of position.",
+                            checked = settings.rememberWindowSize,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(rememberWindowSize = on) } }
                         )
                         GlassInsetDivider()
 
@@ -850,6 +858,49 @@ fun ArenaSettingsScreen(
                             )
                         }
                         GlassInsetDivider()
+                        Text(
+                            text = "Screen recording",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm)
+                        )
+                        GlassDropdownSelectRow(
+                            title = "Frame rate",
+                            selectedValue = settings.recFps,
+                            options = listOf(30, 45, 60, 90, 120).map { ArenaDropdownOption(it, "$it fps") },
+                            onValueSelected = { v -> onUpdateSettings { it.copy(recFps = v) } }
+                        )
+                        GlassInsetDivider()
+                        GlassDropdownSelectRow(
+                            title = "Bitrate",
+                            selectedValue = settings.recBitrateMbps,
+                            options = listOf(6, 10, 16, 24, 40).map { ArenaDropdownOption(it, "$it Mbps") },
+                            onValueSelected = { v -> onUpdateSettings { it.copy(recBitrateMbps = v) } }
+                        )
+                        GlassInsetDivider()
+                        GlassDropdownSelectRow(
+                            title = "Resolution",
+                            selectedValue = settings.recResolutionPercent,
+                            options = listOf(
+                                ArenaDropdownOption(100, "Native (100%)"),
+                                ArenaDropdownOption(75, "75%"),
+                                ArenaDropdownOption(50, "50%")
+                            ),
+                            onValueSelected = { v -> onUpdateSettings { it.copy(recResolutionPercent = v) } }
+                        )
+                        GlassInsetDivider()
+                        GlassDropdownSelectRow(
+                            title = "Sound source",
+                            selectedValue = settings.recAudioSource,
+                            options = listOf(
+                                ArenaDropdownOption(RecordAudioSource.OFF, "No sound"),
+                                ArenaDropdownOption(RecordAudioSource.SYSTEM, "System sound"),
+                                ArenaDropdownOption(RecordAudioSource.MIC, "Microphone"),
+                                ArenaDropdownOption(RecordAudioSource.BOTH, "System + microphone")
+                            ),
+                            onValueSelected = { v -> onUpdateSettings { it.copy(recAudioSource = v) } }
+                        )
+                        GlassInsetDivider()
                         GlassDropdownToggleItem(
                             title = "Include Capture Watermark Text",
                             checked = settings.captureWatermarkEnabled,
@@ -923,6 +974,74 @@ fun ArenaSettingsScreen(
                             }
                             if (idx < capList.lastIndex) {
                                 GlassInsetDivider()
+                            }
+                        }
+                    }
+                }
+
+                SettingsSubPage.ADVANCED -> {
+                    SettingsSubPageContainer {
+                        Text(
+                            text = "Experimental",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm)
+                        )
+                        GlassDropdownToggleItem(
+                            title = "Taskbar Freeform Workspace Hack (Transparent Trampoline)",
+                            subtitle = "Uses Taskbar's invisible freeform trampoline activity so apps reliably spawn in floating freeform over games.",
+                            checked = settings.taskbarFreeformHackEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings { it.copy(taskbarFreeformHackEnabled = enabled) }
+                            }
+                        )
+                        GlassInsetDivider()
+                        Text(
+                            text = "Virtual display windows stay disabled while Force desktop mode is on (Developer options).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm)
+                        )
+                        GlassInsetDivider()
+                        Text(
+                            text = "Custom native display",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = dimens.lg, vertical = dimens.xs),
+                            verticalArrangement = Arrangement.spacedBy(dimens.xs)
+                        ) {
+                            Text(
+                                "What \"Native\" means for AnyArena. Leave 0 to let Android decide. Used when a game starts at native resolution and when the display is restored.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(dimens.sm)) {
+                                OutlinedTextField(
+                                    value = if (settings.nativeWidth > 0) settings.nativeWidth.toString() else "",
+                                    onValueChange = { v -> onUpdateSettings { it.copy(nativeWidth = v.filter(Char::isDigit).take(5).toIntOrNull() ?: 0) } },
+                                    label = { Text("Width px") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = if (settings.nativeHeight > 0) settings.nativeHeight.toString() else "",
+                                    onValueChange = { v -> onUpdateSettings { it.copy(nativeHeight = v.filter(Char::isDigit).take(5).toIntOrNull() ?: 0) } },
+                                    label = { Text("Height px") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = if (settings.nativeDensity > 0) settings.nativeDensity.toString() else "",
+                                    onValueChange = { v -> onUpdateSettings { it.copy(nativeDensity = v.filter(Char::isDigit).take(4).toIntOrNull() ?: 0) } },
+                                    label = { Text("Density dpi") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -1022,7 +1141,7 @@ fun ArenaSettingsScreen(
                             ) {
                                 AnyArenaLogoMark(modifier = Modifier.size(52.dp))
                                 Column {
-                                    Text("AnyArena 1.3.0", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.4.0", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

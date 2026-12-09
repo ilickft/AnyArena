@@ -335,6 +335,32 @@ class FloatingWindowController(
         return message
     }
 
+    /** Re-clamps every floating window into the (possibly resized / rotated) display. */
+    fun reclampAllWindows() {
+        _openWindows.value.forEach { win ->
+            adjustWindowBounds(win.packageName) { l, t, w, h -> intArrayOf(l, t, w, h) }
+        }
+    }
+
+    /**
+     * Drops sessions whose freeform task no longer exists, so only really open windows count toward the limit.
+     * Needs Shizuku; without it nothing is pruned (we cannot tell).
+     */
+    suspend fun pruneClosedWindows() {
+        if (backend.state.value != ShizukuConnectionState.READY_BOUND) return
+        val freeform = _openWindows.value.filter { it.windowMode == FloatingWindowMode.TASKBAR_FREEFORM }
+        if (freeform.isEmpty()) return
+        val dump = backend.runShell("dumpsys activity activities | grep -F 'Task{'")
+        if (!dump.isSuccess || dump.output.isBlank()) return
+        val gone = freeform.filter { win ->
+            !Regex("[:=]${Regex.escape(win.packageName)}[\\s}]").containsMatchIn(dump.output)
+        }
+        if (gone.isEmpty()) return
+        val goneIds = gone.map { it.id }.toSet()
+        gone.forEach { stopResizeWorker(it.packageName) }
+        _openWindows.update { list -> list.filterNot { it.id in goneIds } }
+    }
+
     /**
      * Checks if a package is a game (Addendum 7.3: Games are never opened as floating windows).
      */
@@ -483,7 +509,9 @@ class FloatingWindowController(
         reduceMotion: Boolean = false,
         preferredMode: FloatingWindowMode = FloatingWindowMode.TASKBAR_FREEFORM,
         defaultPresetName: String = "STANDARD",
-        useTaskbarTrampolineHack: Boolean = true
+        useTaskbarTrampolineHack: Boolean = true,
+        rememberPosition: Boolean = true,
+        rememberSize: Boolean = true
     ): String {
         if (!allowFloatingForCurrentGame) {
             val msg = "Floating windows are disabled in this game's profile."
@@ -491,11 +519,8 @@ class FloatingWindowController(
             return msg
         }
 
-        if (isPackageGame(packageName)) {
-            val msg = "Games cannot be opened as floating windows — choose a helper app."
-            _statusBanner.value = msg
-            return msg
-        }
+        // Closed windows must not count toward the limit (freeform windows can be closed from their own caption).
+        pruneClosedWindows()
 
         val current = _openWindows.value
         val existingWindow = current.firstOrNull { it.packageName == packageName }
@@ -536,11 +561,22 @@ class FloatingWindowController(
 
         val fallbackPreset = runCatching { SnapPreset.valueOf(defaultPresetName) }.getOrDefault(SnapPreset.STANDARD)
         val savedEntity = database.dao().getGame(packageName)
-        val (savedPreset, savedRect) = parseSavedBoundsOrDefault(
+        val (savedPreset, parsedRect) = parseSavedBoundsOrDefault(
             csv = savedEntity?.floatingBoundsCsv,
             activityInfo = activityInfo,
             defaultPreset = fallbackPreset
         )
+        // "Remember position" and "Remember size" are independent: whatever is not remembered comes from the preset.
+        val savedRect = if (savedEntity?.floatingBoundsCsv.isNullOrBlank()) {
+            parsedRect
+        } else {
+            val presetRect = computePresetBounds(fallbackPreset, activityInfo)
+            val w = if (rememberSize) parsedRect.width() else presetRect.width()
+            val h = if (rememberSize) parsedRect.height() else presetRect.height()
+            val l = if (rememberPosition) parsedRect.left else presetRect.left
+            val t = if (rememberPosition) parsedRect.top else presetRect.top
+            Rect(l, t, l + w, t + h)
+        }
 
         if (afterPanelCloseDelayMs > 0L) {
             delay(afterPanelCloseDelayMs.coerceIn(100L, 300L))
@@ -549,6 +585,13 @@ class FloatingWindowController(
         val sessionId = if (openNewWindow) "${packageName}_${System.currentTimeMillis()}" else packageName
 
         // Branch 1: VIRTUAL DISPLAY MODE
+        if (preferredMode == FloatingWindowMode.VIRTUAL_DISPLAY && DesktopModeDetector.isDesktopModeOn(context)) {
+            // With "Force desktop mode" on, Android runs apps on secondary displays as freeform windows, so they can
+            // never fill the virtual display. The mode stays disabled until it is switched off in Developer options.
+            val msg = "Virtual display is disabled while Force desktop mode is on. Turn it off in Developer options."
+            _statusBanner.value = msg
+            return msg
+        }
         if (preferredMode == FloatingWindowMode.VIRTUAL_DISPLAY) {
             val vdSession = FloatingWindowSession(
                 id = sessionId,
@@ -807,7 +850,10 @@ class FloatingWindowController(
     ) {
         val safeW = widthPx.coerceAtLeast(240)
         val safeH = heightPx.coerceAtLeast(160)
-        val dpi = (context.resources.displayMetrics.densityDpi * 0.85f).toInt().coerceIn(160, 480)
+        // "Normal Android" logical size: ~411dp wide in portrait, ~840dp in landscape, so apps lay out like on a
+        // regular phone / tablet and fill the whole virtual display instead of scaling a desktop-sized layout.
+        val targetWidthDp = if (safeW >= safeH) 840f else 411f
+        val dpi = (safeW * 160f / targetWidthDp).toInt().coerceIn(120, 640)
         val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
 
         val existing = virtualDisplays[sessionId]
@@ -940,7 +986,7 @@ class FloatingWindowController(
         // 1. Prefer Shizuku shell `am start --display <displayId>` because shell UID 2000 can embed any activity onto a VirtualDisplay
         if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
             val res = backend.runShell(
-                "am start --display $displayId --activity-Brought-to-front -n $compStr 2>&1 || am start --display $displayId -n $compStr 2>&1"
+                "am start --display $displayId --windowingMode 1 -n $compStr 2>&1 || am start --display $displayId -n $compStr 2>&1"
             )
             if (res.isSuccess && !res.output.contains("SecurityException", ignoreCase = true) &&
                 !res.output.contains("Error:", ignoreCase = true)
@@ -1453,6 +1499,15 @@ class CaptureController(
     /** Re-reads the real recorder state so the UI can never get stuck on a recording that is not running. */
     suspend fun refreshRecordingState() {
         if (backend.state.value != ShizukuConnectionState.READY_BOUND) return
+        if (ScreenRecorderService.state.value.recording) {
+            _isRecording.value = true
+            return
+        }
+        if (usingProjection) {
+            usingProjection = false
+            _isRecording.value = false
+            return
+        }
         val running = isScreenrecordRunning()
         if (_isRecording.value && !running) finishRecording()
         _isRecording.value = running
@@ -1489,7 +1544,46 @@ class CaptureController(
         return msg
     }
 
+    @Volatile
+    private var usingProjection = false
+
+    /**
+     * Preferred path: MediaProjection recorder (sound, fps / bitrate / resolution settings). The screen-capture grant is
+     * given silently through Shizuku. If it cannot start, the old shell recorder is used as a fallback.
+     */
     private suspend fun startRecording(folderPath: String): String {
+        val ctx = appContext ?: return startShellRecording(folderPath)
+        val pkg = ctx.packageName
+        backend.runShell(
+            "appops set $pkg PROJECT_MEDIA allow; pm grant $pkg android.permission.RECORD_AUDIO; " +
+                "appops set $pkg RECORD_AUDIO allow"
+        )
+        ScreenRecorderService.publishMessage("")
+        val launched = runCatching {
+            ctx.startActivity(
+                android.content.Intent(ctx, RecordPermissionActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            )
+        }.isSuccess
+        if (launched) {
+            var waited = 0
+            while (waited < 6_000 && !ScreenRecorderService.state.value.recording) {
+                kotlinx.coroutines.delay(200L)
+                waited += 200
+                val err = ScreenRecorderService.state.value.message
+                if (!err.isNullOrBlank() && err.startsWith("Recording failed")) return err
+            }
+            if (ScreenRecorderService.state.value.recording) {
+                usingProjection = true
+                _isRecording.value = true
+                return "Recording started"
+            }
+        }
+        // Fallback: shell screenrecord (no sound)
+        return startShellRecording(folderPath)
+    }
+
+    private suspend fun startShellRecording(folderPath: String): String {
         val folder = resolveFolder(folderPath, video = true)
         val base = "$folder/AnyArena_Rec_${System.currentTimeMillis()}"
         currentBase = base
@@ -1524,6 +1618,24 @@ class CaptureController(
     }
 
     private suspend fun stopRecording(): String {
+        if (usingProjection || ScreenRecorderService.state.value.recording) {
+            val ctx = appContext
+            if (ctx != null) {
+                runCatching {
+                    ctx.startService(
+                        android.content.Intent(ctx, ScreenRecorderService::class.java).setAction(ScreenRecorderService.ACTION_STOP)
+                    )
+                }
+                var waited = 0
+                while (waited < 8_000 && ScreenRecorderService.state.value.recording) {
+                    kotlinx.coroutines.delay(200L)
+                    waited += 200
+                }
+            }
+            usingProjection = false
+            _isRecording.value = false
+            return ScreenRecorderService.state.value.message ?: "Recording stopped"
+        }
         backend.runShell("touch $STOP_FLAG; pkill -INT -x screenrecord || killall -2 screenrecord")
         // screenrecord needs a moment after SIGINT to finalise the mp4 (moov atom).
         var waited = 0
@@ -1597,6 +1709,28 @@ class ArenaRuntimeGraph private constructor(context: Context) {
         )
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        // Display size / density / rotation changes (wm size, font scale, fold, rotation): keep everything in place.
+        val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+        displayManager.registerDisplayListener(object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+                windows.reclampAllWindows()
+                overlayController.onDisplayChanged()
+                alwaysOnController.onDisplayChanged()
+            }
+        }, android.os.Handler(android.os.Looper.getMainLooper()))
+        bgScope.launch {
+            preferences.settingsFlow.collect { cfg ->
+                safetyNet.nativeWidth = cfg.nativeWidth
+                safetyNet.nativeHeight = cfg.nativeHeight
+                safetyNet.nativeDensity = cfg.nativeDensity
+            }
+        }
+    }
 
     @Volatile
     private var cachedLibraryGamesMap: Map<String, String> = emptyMap()
