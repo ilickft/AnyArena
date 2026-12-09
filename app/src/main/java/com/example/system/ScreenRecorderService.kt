@@ -154,7 +154,7 @@ class ScreenRecorderService : Service() {
         try {
             startForegroundNow(withMic)
             val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val mp = mpm.getMediaProjection(resultCode, data)
+            val mp = requireNotNull(mpm.getMediaProjection(resultCode, data)) { "Screen capture permission was not granted" }
             projection = mp
             mp.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
