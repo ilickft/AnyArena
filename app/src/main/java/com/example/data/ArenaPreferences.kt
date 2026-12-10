@@ -26,6 +26,9 @@ enum class LibrarySortOrder { RECENT, PLAYTIME, AZ, MANUAL }
 /** Whether AnyArena draws its own header/handles on floating windows. AUTO hides them when Android desktop mode already provides a window header. */
 enum class OwnHeaderMode { AUTO, OFF, ON }
 
+/** NORMAL = MediaProjection recorder; SCRCPY = adb-style recorder that never interrupts other recordings / screen shares. */
+enum class RecorderMode { NORMAL, SCRCPY }
+
 /** Audio captured into screen recordings. */
 enum class RecordAudioSource { OFF, SYSTEM, MIC, BOTH }
 
@@ -65,6 +68,15 @@ data class ArenaAppSettings(
     val showTaskbarControlPill: Boolean = true,
     val ownHeaderMode: OwnHeaderMode = OwnHeaderMode.AUTO,
     // Screen recording (configured in the launcher)
+    val recorderMode: RecorderMode = RecorderMode.NORMAL,
+    /** Block the system back-swipe over the sidebar handle / panel (off by default). */
+    val edgeGestureGuard: Boolean = false,
+    /** Profile scope for apps without an explicit choice: false = per-app profile, true = global profile. */
+    val defaultProfileGlobal: Boolean = false,
+    // Behaviours that used to be always on
+    val applyGameModeOnLaunch: Boolean = true,
+    val lockRotationToGameOrientation: Boolean = true,
+    val autoDetectLibraryGames: Boolean = true,
     val recFps: Int = 60,
     val recBitrateMbps: Int = 16,
     val recResolutionPercent: Int = 100,
@@ -144,6 +156,12 @@ class ArenaPreferences(private val context: Context) {
         val DEFAULT_WINDOW_PRESET = stringPreferencesKey("default_window_preset_v2")
         val SHOW_TASKBAR_PILL = booleanPreferencesKey("show_taskbar_pill")
         val OWN_HEADER_MODE = stringPreferencesKey("own_header_mode")
+        val REC_MODE = stringPreferencesKey("rec_mode")
+        val EDGE_GESTURE_GUARD = booleanPreferencesKey("edge_gesture_guard")
+        val DEFAULT_PROFILE_GLOBAL = booleanPreferencesKey("default_profile_global")
+        val APPLY_GAME_MODE = booleanPreferencesKey("apply_game_mode")
+        val LOCK_ROTATION_TO_GAME = booleanPreferencesKey("lock_rotation_to_game")
+        val AUTO_DETECT_GAMES = booleanPreferencesKey("auto_detect_games")
         val REC_FPS = intPreferencesKey("rec_fps")
         val REC_BITRATE = intPreferencesKey("rec_bitrate_mbps")
         val REC_SCALE = intPreferencesKey("rec_scale_percent")
@@ -218,6 +236,12 @@ class ArenaPreferences(private val context: Context) {
             recentWindowAppsCsv = prefs[Keys.RECENT_WINDOW_APPS],
             rememberWindowPosition = prefs[Keys.REMEMBER_WINDOW_POS] ?: true,
             rememberWindowSize = prefs[Keys.REMEMBER_WINDOW_SIZE] ?: true,
+            recorderMode = runCatching { RecorderMode.valueOf(prefs[Keys.REC_MODE] ?: "NORMAL") }.getOrDefault(RecorderMode.NORMAL),
+            edgeGestureGuard = prefs[Keys.EDGE_GESTURE_GUARD] ?: false,
+            defaultProfileGlobal = prefs[Keys.DEFAULT_PROFILE_GLOBAL] ?: false,
+            applyGameModeOnLaunch = prefs[Keys.APPLY_GAME_MODE] ?: true,
+            lockRotationToGameOrientation = prefs[Keys.LOCK_ROTATION_TO_GAME] ?: true,
+            autoDetectLibraryGames = prefs[Keys.AUTO_DETECT_GAMES] ?: true,
             recFps = prefs[Keys.REC_FPS] ?: 60,
             recBitrateMbps = prefs[Keys.REC_BITRATE] ?: 16,
             recResolutionPercent = prefs[Keys.REC_SCALE] ?: 100,
@@ -314,6 +338,12 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.DEFAULT_WINDOW_PRESET] = updated.defaultWindowPresetName
             prefs[Keys.SHOW_TASKBAR_PILL] = updated.showTaskbarControlPill
             prefs[Keys.OWN_HEADER_MODE] = updated.ownHeaderMode.name
+            prefs[Keys.REC_MODE] = updated.recorderMode.name
+            prefs[Keys.EDGE_GESTURE_GUARD] = updated.edgeGestureGuard
+            prefs[Keys.DEFAULT_PROFILE_GLOBAL] = updated.defaultProfileGlobal
+            prefs[Keys.APPLY_GAME_MODE] = updated.applyGameModeOnLaunch
+            prefs[Keys.LOCK_ROTATION_TO_GAME] = updated.lockRotationToGameOrientation
+            prefs[Keys.AUTO_DETECT_GAMES] = updated.autoDetectLibraryGames
             prefs[Keys.REC_FPS] = updated.recFps
             prefs[Keys.REC_BITRATE] = updated.recBitrateMbps
             prefs[Keys.REC_SCALE] = updated.recResolutionPercent

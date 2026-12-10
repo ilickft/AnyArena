@@ -183,7 +183,7 @@
     <string name="set_backup_title">Backup</string>
     <string name="set_backup_sub">Export and import game profiles and settings as portable JSON</string>
     <string name="set_about_title">About and Licences</string>
-    <string name="set_about_sub">AnyArena 1.4.0 architecture, zero-hook policy, Apache-2.0 notices</string>
+    <string name="set_about_sub">AnyArena 1.5.0 architecture, zero-hook policy, Apache-2.0 notices</string>
 
     <!-- Notifications -->
     <string name="notif_channel_name">AnyArena Session &amp; Safety</string>

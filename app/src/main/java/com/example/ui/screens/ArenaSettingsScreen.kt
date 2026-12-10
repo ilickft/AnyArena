@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.OwnHeaderMode
 import com.example.data.RecordAudioSource
+import com.example.data.RecorderMode
 import com.example.data.ArenaAppSettings
 import com.example.data.LibrarySortOrder
 import com.example.data.LibraryViewMode
@@ -567,6 +568,13 @@ fun ArenaSettingsScreen(
                         )
                         GlassInsetDivider()
 
+                        GlassDropdownToggleItem(
+                            title = "Edge Gesture Guard",
+                            subtitle = "Block the system back swipe over the sidebar handle and panel so swiping in does not go back. Off by default; applies the next time the handle or panel appears.",
+                            checked = settings.edgeGestureGuard,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(edgeGestureGuard = on) } }
+                        )
+                        GlassInsetDivider()
                         GlassDropdownSelectRow(
                             title = "Sidebar Screen Edge",
                             selectedValue = settings.sidebarRightSide,
@@ -821,6 +829,17 @@ fun ArenaSettingsScreen(
                             onCheckedChange = { onSaveGlobalProfile(globalProfile.copy(suppressHeadsUp = it)) }
                         )
                         GlassInsetDivider()
+                        GlassDropdownSelectRow(
+                            title = "Profile for apps without a choice",
+                            subtitle = "Per-app: every app starts with its own profile. Global: apps follow the global profile until you change them. Saved across restarts.",
+                            selectedValue = settings.defaultProfileGlobal,
+                            options = listOf(
+                                ArenaDropdownOption(false, "Per-app profile (default)"),
+                                ArenaDropdownOption(true, "Global profile")
+                            ),
+                            onValueSelected = { v -> onUpdateSettings { it.copy(defaultProfileGlobal = v) } }
+                        )
+                        GlassInsetDivider()
                         GlassDropdownToggleItem(
                             title = stringResource(R.string.profile_rotation_toggle),
                             checked = globalProfile.rotationLockLandscape,
@@ -864,6 +883,17 @@ fun ArenaSettingsScreen(
                             color = colors.textSecondary,
                             modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm)
                         )
+                        GlassDropdownSelectRow(
+                            title = "Recorder engine",
+                            subtitle = "Normal uses Android's screen capture (it can stop other recordings or screen shares). Scrcpy style records like adb does and never interrupts them; use it if Normal fails on your ROM.",
+                            selectedValue = settings.recorderMode,
+                            options = listOf(
+                                ArenaDropdownOption(RecorderMode.NORMAL, "Normal"),
+                                ArenaDropdownOption(RecorderMode.SCRCPY, "Scrcpy style (adb)")
+                            ),
+                            onValueSelected = { v -> onUpdateSettings { it.copy(recorderMode = v) } }
+                        )
+                        GlassInsetDivider()
                         GlassDropdownSelectRow(
                             title = "Frame rate",
                             selectedValue = settings.recFps,
@@ -1004,6 +1034,33 @@ fun ArenaSettingsScreen(
                         )
                         GlassInsetDivider()
                         Text(
+                            text = "Behaviors (previously always on)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm)
+                        )
+                        GlassDropdownToggleItem(
+                            title = "Apply Android Game Mode on launch",
+                            subtitle = "Sends the profile's game mode, downscale factor and FPS cap to Android (device_config game_overlay / cmd game mode).",
+                            checked = settings.applyGameModeOnLaunch,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(applyGameModeOnLaunch = on) } }
+                        )
+                        GlassInsetDivider()
+                        GlassDropdownToggleItem(
+                            title = "Lock rotation to the game's orientation",
+                            subtitle = "When auto-rotate is off, lock the display to the orientation the game asks for (fixes games rendering in the wrong rotation).",
+                            checked = settings.lockRotationToGameOrientation,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(lockRotationToGameOrientation = on) } }
+                        )
+                        GlassInsetDivider()
+                        GlassDropdownToggleItem(
+                            title = "Detect library games opened outside AnyArena",
+                            subtitle = "Watches in the background and starts game mode and the sidebar when a library game is opened from another launcher.",
+                            checked = settings.autoDetectLibraryGames,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(autoDetectLibraryGames = on) } }
+                        )
+                        GlassInsetDivider()
+                        Text(
                             text = "Custom native display",
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.textSecondary,
@@ -1141,7 +1198,7 @@ fun ArenaSettingsScreen(
                             ) {
                                 AnyArenaLogoMark(modifier = Modifier.size(52.dp))
                                 Column {
-                                    Text("AnyArena 1.4.0", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.5.0", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

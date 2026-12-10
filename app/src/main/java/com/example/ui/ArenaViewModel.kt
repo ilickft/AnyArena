@@ -488,10 +488,11 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
             return global
         }
         val specific = profilesMap[packageName]
-        return if (specific == null || specific.useGlobalDefaults) {
-            global.copy(packageName = packageName, useGlobalDefaults = true)
-        } else {
-            specific
+        return when {
+            // No explicit choice yet: per-app profile (copy of the global values) unless the user picked Global.
+            specific == null -> global.copy(packageName = packageName, useGlobalDefaults = settings.value.defaultProfileGlobal)
+            specific.useGlobalDefaults -> global.copy(packageName = packageName, useGlobalDefaults = true)
+            else -> specific
         }
     }
 
@@ -508,7 +509,9 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (packageName == "__GLOBAL__") return global
         val specific = dao.getProfile(packageName)
-        return if (specific == null || specific.useGlobalDefaults) {
+        return if (specific == null && !settings.value.defaultProfileGlobal) {
+            global.copy(packageName = packageName, useGlobalDefaults = false)
+        } else if (specific == null || specific.useGlobalDefaults) {
             global.copy(packageName = packageName, useGlobalDefaults = true)
         } else {
             specific

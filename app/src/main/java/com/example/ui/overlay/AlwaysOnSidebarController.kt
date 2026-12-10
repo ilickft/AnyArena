@@ -280,7 +280,7 @@ class AlwaysOnSidebarController(
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0
         }
-        container.excludeGestures()
+        if (_settings.value.edgeGestureGuard) container.excludeGestures()
         runCatching {
             windowManager.addView(container, lp)
             handleView = container
@@ -412,7 +412,9 @@ class AlwaysOnSidebarController(
                 )
             )
         }
-        host.excludeGestures(stripWidthDp = 520, dockedRight = _settings.value.sidebarRightSide)
+        if (_settings.value.edgeGestureGuard) {
+            host.excludeGestures(stripWidthDp = 520, dockedRight = _settings.value.sidebarRightSide)
+        }
 
         // No background blur here: blur is reserved for games from the library.
         val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or

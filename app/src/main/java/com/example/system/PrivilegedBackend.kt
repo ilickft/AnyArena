@@ -38,6 +38,15 @@ class PrivilegedUserService @Keep constructor() : IPrivilegedService.Stub() {
 
     override fun getUid(): Int = Process.myUid()
 
+    private val shellRecorder = ShellScreenRecorder()
+
+    override fun startShellRecording(path: String, scalePercent: Int, fps: Int, bitrateMbps: Int, audioMode: Int): String =
+        shellRecorder.start(path, scalePercent, fps, bitrateMbps, audioMode)
+
+    override fun stopShellRecording(): String = shellRecorder.stop()
+
+    override fun isShellRecording(): Boolean = shellRecorder.isActive()
+
     private var inputService: Any? = null
     private var injectMethod: java.lang.reflect.Method? = null
     private var setDisplayIdMethod: java.lang.reflect.Method? = null
@@ -89,7 +98,10 @@ class PrivilegedUserService @Keep constructor() : IPrivilegedService.Stub() {
             while (true) {
                 runCatching { Thread.sleep(10_000L) }
                 if (isMainProcessAlive()) misses = 0 else misses++
-                if (misses >= 3) exitProcess(0)
+                if (misses >= 3) {
+                    runCatching { if (shellRecorder.isActive()) shellRecorder.stop() }
+                    exitProcess(0)
+                }
             }
         }, "arena-service-guard").apply { isDaemon = true }.start()
     }
@@ -195,6 +207,11 @@ interface PrivilegedBackend {
 
     /** Touch injection into a (virtual) display through the privileged service. Blocking binder call: use off the UI thread. */
     fun injectMotion(displayId: Int, action: Int, x: Float, y: Float, downTime: Long, eventTime: Long): Boolean
+
+    /** scrcpy-style recorder running inside the privileged (shell) process. Returns "OK" / "OK:path" / "ERROR:...". */
+    fun startShellRecording(path: String, scalePercent: Int, fps: Int, bitrateMbps: Int, audioMode: Int): String
+    fun stopShellRecording(): String
+    fun isShellRecording(): Boolean
 }
 
 class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend {
@@ -374,6 +391,17 @@ class ShizukuPrivilegedBackend(private val context: Context) : PrivilegedBackend
             ShellCommandResult(-1, t.message ?: "IPC failure")
         }
     }
+
+    override fun startShellRecording(path: String, scalePercent: Int, fps: Int, bitrateMbps: Int, audioMode: Int): String =
+        runCatching {
+            userService?.startShellRecording(path, scalePercent, fps, bitrateMbps, audioMode) ?: "ERROR:Privileged service not connected"
+        }.getOrElse { "ERROR:${it.message}" }
+
+    override fun stopShellRecording(): String =
+        runCatching { userService?.stopShellRecording() ?: "ERROR:Privileged service not connected" }.getOrElse { "ERROR:${it.message}" }
+
+    override fun isShellRecording(): Boolean =
+        runCatching { userService?.isShellRecording() ?: false }.getOrDefault(false)
 
     override fun injectMotion(displayId: Int, action: Int, x: Float, y: Float, downTime: Long, eventTime: Long): Boolean =
         runCatching {

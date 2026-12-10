@@ -1461,6 +1461,19 @@ class CaptureController(
     @Volatile
     private var currentBase: String? = null
 
+    /** Recording options mirrored from the launcher settings (engine, fps, bitrate, resolution, sound). */
+    @Volatile
+    var recorderMode: com.example.data.RecorderMode = com.example.data.RecorderMode.NORMAL
+    @Volatile var recFps: Int = 60
+    @Volatile var recBitrateMbps: Int = 16
+    @Volatile var recScalePercent: Int = 100
+    @Volatile var recAudio: com.example.data.RecordAudioSource = com.example.data.RecordAudioSource.SYSTEM
+
+    @Volatile
+    private var usingShellEngine = false
+    @Volatile
+    private var shellEnginePath: String? = null
+
     private companion object {
         const val STOP_FLAG = "/data/local/tmp/anyarena_rec.stop"
         const val ERR_LOG = "/data/local/tmp/anyarena_rec.log"
@@ -1499,6 +1512,12 @@ class CaptureController(
     /** Re-reads the real recorder state so the UI can never get stuck on a recording that is not running. */
     suspend fun refreshRecordingState() {
         if (backend.state.value != ShizukuConnectionState.READY_BOUND) return
+        if (usingShellEngine) {
+            val stillRunning = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { backend.isShellRecording() }
+            if (!stillRunning) usingShellEngine = false
+            _isRecording.value = stillRunning
+            return
+        }
         if (ScreenRecorderService.state.value.recording) {
             _isRecording.value = true
             return
@@ -1551,7 +1570,47 @@ class CaptureController(
      * Preferred path: MediaProjection recorder (sound, fps / bitrate / resolution settings). The screen-capture grant is
      * given silently through Shizuku. If it cannot start, the old shell recorder is used as a fallback.
      */
+    /** scrcpy-style engine: runs in the shell process, does not use MediaProjection. */
+    private suspend fun startScrcpyEngine(folderPath: String): String {
+        val folder = resolveFolder(folderPath, video = true)
+        val path = "$folder/AnyArena_Rec_${System.currentTimeMillis()}.mp4"
+        val audioMode = when (recAudio) {
+            com.example.data.RecordAudioSource.OFF -> 0
+            com.example.data.RecordAudioSource.SYSTEM -> 1
+            com.example.data.RecordAudioSource.MIC -> 2
+            com.example.data.RecordAudioSource.BOTH -> 3
+        }
+        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            backend.startShellRecording(path, recScalePercent, recFps, recBitrateMbps, audioMode)
+        }
+        return if (res == "OK") {
+            usingShellEngine = true
+            shellEnginePath = path
+            _isRecording.value = true
+            "Recording started (scrcpy style)"
+        } else {
+            _isRecording.value = false
+            "Scrcpy-style recording failed: ${res.removePrefix("ERROR:")}"
+        }
+    }
+
+    private suspend fun stopScrcpyEngine(): String {
+        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { backend.stopShellRecording() }
+        usingShellEngine = false
+        _isRecording.value = false
+        val path = shellEnginePath
+        shellEnginePath = null
+        return if (res.startsWith("OK:")) {
+            val saved = res.removePrefix("OK:")
+            publish(listOf(saved))
+            "Recording saved: ${friendly(saved)}"
+        } else {
+            "Recording stopped: ${res.removePrefix("ERROR:")}" + if (path != null) "" else ""
+        }
+    }
+
     private suspend fun startRecording(folderPath: String): String {
+        if (recorderMode == com.example.data.RecorderMode.SCRCPY) return startScrcpyEngine(folderPath)
         val ctx = appContext ?: return startShellRecording(folderPath)
         val pkg = ctx.packageName
         backend.runShell(
@@ -1618,6 +1677,7 @@ class CaptureController(
     }
 
     private suspend fun stopRecording(): String {
+        if (usingShellEngine) return stopScrcpyEngine()
         if (usingProjection || ScreenRecorderService.state.value.recording) {
             val ctx = appContext
             if (ctx != null) {
@@ -1710,6 +1770,9 @@ class ArenaRuntimeGraph private constructor(context: Context) {
 
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
+    private var autoDetectGames = true
+
     init {
         // Display size / density / rotation changes (wm size, font scale, fold, rotation): keep everything in place.
         val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
@@ -1728,6 +1791,14 @@ class ArenaRuntimeGraph private constructor(context: Context) {
                 safetyNet.nativeWidth = cfg.nativeWidth
                 safetyNet.nativeHeight = cfg.nativeHeight
                 safetyNet.nativeDensity = cfg.nativeDensity
+                safetyNet.applyGameMode = cfg.applyGameModeOnLaunch
+                safetyNet.lockRotationToGame = cfg.lockRotationToGameOrientation
+                autoDetectGames = cfg.autoDetectLibraryGames
+                capture.recorderMode = cfg.recorderMode
+                capture.recFps = cfg.recFps
+                capture.recBitrateMbps = cfg.recBitrateMbps
+                capture.recScalePercent = cfg.recResolutionPercent
+                capture.recAudio = cfg.recAudioSource
             }
         }
     }
@@ -1755,7 +1826,8 @@ class ArenaRuntimeGraph private constructor(context: Context) {
         // missing permission in the background and immediately activates the game session and In-Game Sidebar!
         bgScope.launch {
             while (isActive) {
-                if (safetyNet.activeSessionPackage.value == null &&
+                if (autoDetectGames &&
+                    safetyNet.activeSessionPackage.value == null &&
                     !safetyNet.isAnyArenaInForeground.value &&
                     cachedLibraryGamesMap.isNotEmpty()
                 ) {

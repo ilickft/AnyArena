@@ -353,7 +353,9 @@ class InGameOverlayWindowController(
                         val map = profiles.associateBy { it.packageName }
                         val global = map["__GLOBAL__"] ?: ProfileEntity(packageName = "__GLOBAL__", useGlobalDefaults = false)
                         val specific = map[activePkg]
-                        val eff = if (specific == null || specific.useGlobalDefaults) {
+                        val eff = if (specific == null && !_currentSettings.value.defaultProfileGlobal) {
+                            global.copy(packageName = activePkg, useGlobalDefaults = false)
+                        } else if (specific == null || specific.useGlobalDefaults) {
                             global.copy(packageName = activePkg, useGlobalDefaults = true)
                         } else {
                             specific
@@ -1304,7 +1306,7 @@ class InGameOverlayWindowController(
         }
 
         // Swiping inward from the edge through the handle must open the panel, not trigger back.
-        container.excludeFromSystemGestures()
+        if (_currentSettings.value.edgeGestureGuard) container.excludeFromSystemGestures()
         runCatching {
             windowManager.addView(container, lp)
             handleWindowView = container
@@ -1686,10 +1688,12 @@ class InGameOverlayWindowController(
             )
         }
 
-        panelHost.excludeFromSystemGestures(
-            stripWidthDp = 520,
-            dockedRight = _currentSettings.value.sidebarRightSide
-        )
+        if (_currentSettings.value.edgeGestureGuard) {
+            panelHost.excludeFromSystemGestures(
+                stripWidthDp = 520,
+                dockedRight = _currentSettings.value.sidebarRightSide
+            )
+        }
 
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH

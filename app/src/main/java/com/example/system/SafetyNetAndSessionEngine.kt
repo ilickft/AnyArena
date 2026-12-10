@@ -173,7 +173,7 @@ class SafetyNetAndSessionEngine(
         }
 
         // 2. Android Game Mode & Downscale & FPS cap (Android 12+ / 13+)
-        if (shizukuReady && Build.VERSION.SDK_INT >= 31) {
+        if (shizukuReady && applyGameMode && Build.VERSION.SDK_INT >= 31) {
             val modeNum = profile.gameMode.coerceIn(1, 3)
             val fpsPart = if (Build.VERSION.SDK_INT >= 33 && profile.fpsCap > 0) ",fps=${profile.fpsCap}" else ""
             val downscaleStr = String.format(java.util.Locale.US, "%.2f", profile.downscaleFactor)
@@ -286,7 +286,7 @@ class SafetyNetAndSessionEngine(
         if (commands.isNotEmpty() && shizukuReady) {
             backend.runShell(commands.joinToString("; "))
         }
-        if (shizukuReady) {
+        if (shizukuReady && lockRotationToGame) {
             // Some ROMs (OxygenOS / ColorOS / Realme UI, sometimes MIUI) leave the display in the wrong rotation after
             // a resolution change or ignore the app's orientation request while auto-rotate is off.
             // Runs in the background so it never delays the game launch.
@@ -363,6 +363,9 @@ class SafetyNetAndSessionEngine(
             originalMinRefreshRate = minRefresh
         )
     }
+
+    @Volatile var applyGameMode: Boolean = true
+    @Volatile var lockRotationToGame: Boolean = true
 
     /** Custom "native" display from Advanced settings (0 = let Android decide / reset). */
     @Volatile var nativeWidth: Int = 0
