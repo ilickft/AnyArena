@@ -213,46 +213,30 @@ class SafetyNetAndSessionEngine(
 
         // 4. Focus controls (DND, Heads-Up suppression, Rotation lock, Brightness lock)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        dndTouched = profile.dndEnabled
         if (profile.dndEnabled) {
             if (nm.isNotificationPolicyAccessGranted) {
                 runCatching { nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY) }
             } else if (shizukuReady) {
                 commands.add("cmd notification set_dnd priority")
             }
-        } else {
-            if (nm.isNotificationPolicyAccessGranted) {
-                val targetFilter = if (snap.originalInterruptionFilter != -1) {
-                    snap.originalInterruptionFilter
-                } else {
-                    NotificationManager.INTERRUPTION_FILTER_ALL
-                }
-                runCatching { nm.setInterruptionFilter(targetFilter) }
-            } else if (shizukuReady) {
-                commands.add("cmd notification set_dnd off")
-            }
         }
+        // DND off in the profile means "leave it alone": never force it off (the user may have it on themselves).
 
         if (shizukuReady) {
             if (profile.suppressHeadsUp) {
                 commands.add("settings put global heads_up_notifications_enabled 0")
-            } else {
-                val origHeadsUp = if (snap.originalHeadsUpEnabled != -1) snap.originalHeadsUpEnabled else 1
-                commands.add("settings put global heads_up_notifications_enabled $origHeadsUp")
             }
         }
 
+        // Rotation lock off in the profile: do not touch the system rotation setting at all.
+        rotationTouched = false
         if (profile.rotationLockLandscape) {
+            rotationTouched = true
             if (Settings.System.canWrite(context)) {
                 runCatching { Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) }
             } else if (shizukuReady) {
                 commands.add("settings put system accelerometer_rotation 0")
-            }
-        } else {
-            val origRot = if (snap.originalAccelerometerRotation != -1) snap.originalAccelerometerRotation else 1
-            if (Settings.System.canWrite(context)) {
-                runCatching { Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, origRot) }
-            } else if (shizukuReady) {
-                commands.add("settings put system accelerometer_rotation $origRot")
             }
         }
 
@@ -267,18 +251,6 @@ class SafetyNetAndSessionEngine(
                 }
             } else if (shizukuReady) {
                 commands.add("settings put system screen_brightness_mode 0")
-            }
-        } else if (snap.originalAutoBrightnessMode != -1) {
-            if (Settings.System.canWrite(context)) {
-                runCatching {
-                    Settings.System.putInt(
-                        cr,
-                        Settings.System.SCREEN_BRIGHTNESS_MODE,
-                        snap.originalAutoBrightnessMode
-                    )
-                }
-            } else if (shizukuReady) {
-                commands.add("settings put system screen_brightness_mode ${snap.originalAutoBrightnessMode}")
             }
         }
 
@@ -365,6 +337,10 @@ class SafetyNetAndSessionEngine(
     }
 
     @Volatile var applyGameMode: Boolean = true
+
+    /** True only while this session changed the rotation setting, so restore never touches it otherwise. */
+    @Volatile private var rotationTouched = false
+    @Volatile private var dndTouched = false
     @Volatile var lockRotationToGame: Boolean = true
 
     /** Custom "native" display from Advanced settings (0 = let Android decide / reset). */
@@ -410,7 +386,9 @@ class SafetyNetAndSessionEngine(
         val autoRotateOff = runCatching {
             Settings.System.getInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 0
         }.getOrDefault(false)
-        if (!autoRotateOff && !profile.rotationLockLandscape) return
+        // The profile's rotation lock is the master switch: when it is off, rotation is never touched.
+        if (!profile.rotationLockLandscape) return
+        @Suppress("UNUSED_VARIABLE") val unused = autoRotateOff
 
         var wanted = manifestOrientation(packageName)
         if (wanted == AppOrientation.UNSPECIFIED && profile.rotationLockLandscape) wanted = AppOrientation.LANDSCAPE
@@ -421,6 +399,7 @@ class SafetyNetAndSessionEngine(
         val landscapeRotation = if (naturalLandscape) 0 else 1
         val portraitRotation = if (naturalLandscape) 1 else 0
         val rotation = if (wanted == AppOrientation.LANDSCAPE) landscapeRotation else portraitRotation
+        rotationTouched = true
         backend.runShell("settings put system accelerometer_rotation 0; wm user-rotation lock $rotation")
         kotlinx.coroutines.delay(900L)
         // Re-assert once: several ROMs reset the rotation when the game's first window appears.
@@ -475,7 +454,7 @@ class SafetyNetAndSessionEngine(
             } else if (shizukuReady) {
                 commands.add("settings put system accelerometer_rotation ${snap.originalAccelerometerRotation}")
             }
-            if (shizukuReady) {
+            if (shizukuReady && rotationTouched) {
                 // Undo the user-rotation lock applied for the game.
                 commands.add(if (snap.originalAccelerometerRotation == 1) "wm user-rotation free" else "wm user-rotation lock 0")
             }
@@ -498,9 +477,11 @@ class SafetyNetAndSessionEngine(
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (snap.originalInterruptionFilter != -1 && nm.isNotificationPolicyAccessGranted) {
             runCatching { nm.setInterruptionFilter(snap.originalInterruptionFilter) }
-        } else if (shizukuReady) {
+        } else if (shizukuReady && dndTouched) {
             commands.add("cmd notification set_dnd off")
         }
+        dndTouched = false
+        rotationTouched = false
 
         if (commands.isNotEmpty() && shizukuReady) {
             backend.runShell(commands.joinToString("; "))

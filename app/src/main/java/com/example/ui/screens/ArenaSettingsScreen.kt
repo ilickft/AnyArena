@@ -324,6 +324,13 @@ fun ArenaSettingsScreen(
                             onValueSelected = { lvl -> onUpdateSettings { it.copy(blurLevel = lvl) } }
                         )
                         GlassInsetDivider()
+                        GlassDropdownToggleItem(
+                            title = "Blur Behind All UI",
+                            subtitle = "Frosted-glass blur underneath the launcher, settings and the always-on toolbox (Android 12+, uses the blur strength above). Off by default.",
+                            checked = settings.blurEverywhere,
+                            onCheckedChange = { on -> onUpdateSettings { it.copy(blurEverywhere = on) } }
+                        )
+                        GlassInsetDivider()
 
                         GlassAdvancedFlyoutTriggerRow(
                             title = stringResource(R.string.settings_advanced),
@@ -1198,7 +1205,7 @@ fun ArenaSettingsScreen(
                             ) {
                                 AnyArenaLogoMark(modifier = Modifier.size(52.dp))
                                 Column {
-                                    Text("AnyArena 1.5.0", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.5.1", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

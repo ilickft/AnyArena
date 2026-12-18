@@ -342,6 +342,7 @@ fun ArenaThemeProvider(
     tintStrength: Float = 0.90f,
     cornerStep: ArenaCornerStep = ArenaCornerStep.BALANCED,
     motionSpeed: ArenaMotionSpeed = ArenaMotionSpeed.NORMAL,
+    translucentBackground: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -384,7 +385,7 @@ fun ArenaThemeProvider(
     val animatedAccent = animateColorAsState(targetAccent, tween(animDuration), label = "accent").value
     val onAccentColor = if (animatedAccent.luminance() > 0.45f) Color(0xFF000000) else Color(0xFFFFFFFF)
 
-    val arenaColors = ArenaColors(
+    val baseArenaColors = ArenaColors(
         background = animatedBg,
         surface = animatedSurface,
         surfaceElevated = rawElevated,
@@ -402,6 +403,12 @@ fun ArenaThemeProvider(
         scrim = Color(0xB3000000),
         isDark = useDark
     )
+    // With window blur active the surface behind the UI shows through, frosted by the system.
+    val arenaColors = if (translucentBackground) {
+        baseArenaColors.copy(background = baseArenaColors.background.copy(alpha = 0.58f))
+    } else {
+        baseArenaColors
+    }
 
     val shapes = when (cornerStep) {
         ArenaCornerStep.SHARP -> ArenaShapes(

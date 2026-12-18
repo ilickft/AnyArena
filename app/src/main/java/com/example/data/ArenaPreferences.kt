@@ -71,6 +71,8 @@ data class ArenaAppSettings(
     val recorderMode: RecorderMode = RecorderMode.NORMAL,
     /** Block the system back-swipe over the sidebar handle / panel (off by default). */
     val edgeGestureGuard: Boolean = false,
+    /** Blur whatever is behind every AnyArena window (launcher, settings, always-on toolbox). Android 12+. */
+    val blurEverywhere: Boolean = false,
     /** Profile scope for apps without an explicit choice: false = per-app profile, true = global profile. */
     val defaultProfileGlobal: Boolean = false,
     // Behaviours that used to be always on
@@ -158,6 +160,7 @@ class ArenaPreferences(private val context: Context) {
         val OWN_HEADER_MODE = stringPreferencesKey("own_header_mode")
         val REC_MODE = stringPreferencesKey("rec_mode")
         val EDGE_GESTURE_GUARD = booleanPreferencesKey("edge_gesture_guard")
+        val BLUR_EVERYWHERE = booleanPreferencesKey("blur_everywhere")
         val DEFAULT_PROFILE_GLOBAL = booleanPreferencesKey("default_profile_global")
         val APPLY_GAME_MODE = booleanPreferencesKey("apply_game_mode")
         val LOCK_ROTATION_TO_GAME = booleanPreferencesKey("lock_rotation_to_game")
@@ -238,6 +241,7 @@ class ArenaPreferences(private val context: Context) {
             rememberWindowSize = prefs[Keys.REMEMBER_WINDOW_SIZE] ?: true,
             recorderMode = runCatching { RecorderMode.valueOf(prefs[Keys.REC_MODE] ?: "NORMAL") }.getOrDefault(RecorderMode.NORMAL),
             edgeGestureGuard = prefs[Keys.EDGE_GESTURE_GUARD] ?: false,
+            blurEverywhere = prefs[Keys.BLUR_EVERYWHERE] ?: false,
             defaultProfileGlobal = prefs[Keys.DEFAULT_PROFILE_GLOBAL] ?: false,
             applyGameModeOnLaunch = prefs[Keys.APPLY_GAME_MODE] ?: true,
             lockRotationToGameOrientation = prefs[Keys.LOCK_ROTATION_TO_GAME] ?: true,
@@ -340,6 +344,7 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.OWN_HEADER_MODE] = updated.ownHeaderMode.name
             prefs[Keys.REC_MODE] = updated.recorderMode.name
             prefs[Keys.EDGE_GESTURE_GUARD] = updated.edgeGestureGuard
+            prefs[Keys.BLUR_EVERYWHERE] = updated.blurEverywhere
             prefs[Keys.DEFAULT_PROFILE_GLOBAL] = updated.defaultProfileGlobal
             prefs[Keys.APPLY_GAME_MODE] = updated.applyGameModeOnLaunch
             prefs[Keys.LOCK_ROTATION_TO_GAME] = updated.lockRotationToGameOrientation

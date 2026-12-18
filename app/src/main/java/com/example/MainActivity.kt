@@ -166,6 +166,21 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
     val videoApps = remember(settings.videoAppsCsv, installedCandidates) {
         VideoApps.resolveItems(appContext, settings.videoAppsCsv)
     }
+    // Premium frosted look: blur whatever is behind the AnyArena window (user preference, Android 12+).
+    val activityWindow = (appContext as? android.app.Activity)?.window
+    val windowBlurActive = settings.blurEverywhere &&
+        settings.blurLevel != com.example.ui.theme.ArenaBlurLevel.OFF &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+    LaunchedEffect(windowBlurActive, settings.blurLevel) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            val radiusPx = if (windowBlurActive) {
+                (settings.blurLevel.radiusDp * 3f * appContext.resources.displayMetrics.density).toInt()
+            } else {
+                0
+            }
+            runCatching { activityWindow?.setBackgroundBlurRadius(radiusPx) }
+        }
+    }
     LaunchedEffect(settings.alwaysOnSidebarEnabled, rootScreen) {
         if (rootScreen == ArenaRootScreen.INTRO_ANIMATION) return@LaunchedEffect
         if (settings.alwaysOnSidebarEnabled) {
@@ -194,7 +209,8 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
         blurLevel = settings.blurLevel,
         tintStrength = settings.tintStrength,
         cornerStep = settings.cornerStep,
-        motionSpeed = settings.motionSpeed
+        motionSpeed = settings.motionSpeed,
+        translucentBackground = windowBlurActive
     ) {
         Box(modifier = Modifier.fillMaxSize().arenaTapSound()) {
             AnimatedContent(

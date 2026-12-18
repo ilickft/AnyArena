@@ -238,26 +238,64 @@ class AlwaysOnSidebarController(
             }
         )
 
+        // Tap or swipe in opens the toolbox; long-press then drag moves the handle (vertical position and side).
         var downX = 0f
+        var downY = 0f
+        var startLpY = 0
         var opened = false
+        var dragging = false
+        val longPress = Runnable {
+            dragging = true
+            container.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        }
         container.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = ev.rawX
+                    downY = ev.rawY
                     opened = false
+                    dragging = false
+                    startLpY = handleLp?.y ?: 0
+                    container.postDelayed(longPress, 350L)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = ev.rawX - downX
-                    val inward = if (_settings.value.sidebarRightSide) -dx else dx
-                    if (!opened && inward > 16f * density) {
-                        opened = true
-                        openPanel()
+                    if (dragging) {
+                        val lpNow = handleLp
+                        if (lpNow != null) {
+                            val screen = screenBounds()
+                            val range = (screen.height() - lpNow.height).coerceAtLeast(0)
+                            lpNow.y = (startLpY + (ev.rawY - downY)).roundToInt().coerceIn(0, range)
+                            lpNow.gravity = Gravity.TOP or (if (ev.rawX > screen.width() / 2f) Gravity.END else Gravity.START)
+                            runCatching { windowManager.updateViewLayout(container, lpNow) }
+                        }
+                    } else {
+                        val dx = ev.rawX - downX
+                        val inward = if (_settings.value.sidebarRightSide) -dx else dx
+                        if (!opened && inward > 16f * density) {
+                            container.removeCallbacks(longPress)
+                            opened = true
+                            openPanel()
+                        }
                     }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!opened) openPanel() // plain tap also opens, like the Xiaomi toolbox
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    container.removeCallbacks(longPress)
+                    if (dragging) {
+                        dragging = false
+                        val lpNow = handleLp
+                        if (lpNow != null) {
+                            val range = (screenBounds().height() - lpNow.height).coerceAtLeast(1)
+                            val fraction = (lpNow.y.toFloat() / range).coerceIn(0f, 1f)
+                            val right = (lpNow.gravity and Gravity.END) == Gravity.END
+                            ioScope.launch {
+                                preferences.updateSettings { it.copy(sidebarHandleYFraction = fraction, sidebarRightSide = right) }
+                            }
+                        }
+                    } else if (ev.actionMasked == MotionEvent.ACTION_UP && !opened) {
+                        openPanel() // plain tap also opens, like the Xiaomi toolbox
+                    }
                     true
                 }
                 else -> true
@@ -416,9 +454,12 @@ class AlwaysOnSidebarController(
             host.excludeGestures(stripWidthDp = 520, dockedRight = _settings.value.sidebarRightSide)
         }
 
-        // No background blur here: blur is reserved for games from the library.
-        val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+        // Blur behind the toolbox only when the user enabled "blur everywhere" (games always blur in their own panel).
+        val blurOn = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && _settings.value.blurEverywhere &&
+            _settings.value.blurLevel != ArenaBlurLevel.OFF
+        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        if (blurOn) flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -427,6 +468,14 @@ class AlwaysOnSidebarController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (blurOn) {
+                blurBehindRadius = when (_settings.value.blurLevel) {
+                    ArenaBlurLevel.OFF -> 0
+                    ArenaBlurLevel.LOW -> 40
+                    ArenaBlurLevel.MEDIUM -> 70
+                    ArenaBlurLevel.HIGH -> 100
+                }
+            }
             title = "AnyArenaAlwaysOnPanel"
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             fitInsetsTypes = 0
