@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -667,17 +668,26 @@ fun ArenaSettingsScreen(
                         }
                         GlassInsetDivider()
 
+                        val desktopModeOn = remember { com.example.system.DesktopModeDetector.isDesktopModeOn(androidx.compose.ui.platform.LocalContext.current) }
+                        if (desktopModeOn) {
+                            Text(
+                                text = "Virtual display is unavailable while Force desktop mode is on. Turn off Force desktop mode in Developer options to use it.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.accent,
+                                modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.xs)
+                            )
+                        }
                         GlassDropdownSelectRow(
                             title = "Floating Window Mode",
                             subtitle = "Choose between farmerbb/Taskbar native freeform windows or an in-overlay Android VirtualDisplay container.",
                             selectedValue = settings.floatingWindowMode,
-                            options = listOf(
+                            options = listOfNotNull(
                                 ArenaDropdownOption(
                                     com.example.data.FloatingWindowMode.TASKBAR_FREEFORM,
                                     com.example.data.FloatingWindowMode.TASKBAR_FREEFORM.title,
                                     "Native Android Freeform (windowingMode=5) + saved bounds"
                                 ),
-                                ArenaDropdownOption(
+                                if (desktopModeOn) null else ArenaDropdownOption(
                                     com.example.data.FloatingWindowMode.VIRTUAL_DISPLAY,
                                     com.example.data.FloatingWindowMode.VIRTUAL_DISPLAY.title,
                                     "In-overlay DisplayManager VirtualDisplay surface container"
@@ -1067,6 +1077,29 @@ fun ArenaSettingsScreen(
                             onCheckedChange = { on -> onUpdateSettings { it.copy(autoDetectLibraryGames = on) } }
                         )
                         GlassInsetDivider()
+                        if (settings.uiScaleUnlocked) {
+                            Text(
+                                text = "UI scale (power users)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm)
+                            )
+                            GlassDropdownSelectRow(
+                                title = "Overall UI scale",
+                                subtitle = "Scales every AnyArena screen, overlay and floating window chrome. Normal is the default.",
+                                selectedValue = settings.uiScale,
+                                options = com.example.data.UiScaleMode.entries.map { ArenaDropdownOption(it, it.label) },
+                                onValueSelected = { v -> onUpdateSettings { it.copy(uiScale = v) } }
+                            )
+                            GlassInsetDivider()
+                            GlassDropdownToggleItem(
+                                title = "Hide this section again",
+                                subtitle = "Resets the scale to Normal and hides the section until unlocked again (tap the logo in About 7 times).",
+                                checked = false,
+                                onCheckedChange = { onUpdateSettings { it.copy(uiScaleUnlocked = false, uiScale = com.example.data.UiScaleMode.NORMAL) } }
+                            )
+                            GlassInsetDivider()
+                        }
                         Text(
                             text = "Custom native display",
                             style = MaterialTheme.typography.labelMedium,
@@ -1203,9 +1236,27 @@ fun ArenaSettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(dimens.md)
                             ) {
-                                AnyArenaLogoMark(modifier = Modifier.size(52.dp))
+                                var logoTaps by remember { mutableStateOf(0) }
+                                val toastContext = androidx.compose.ui.platform.LocalContext.current
+                                AnyArenaLogoMark(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(ArenaTheme.shapes.cardShape)
+                                        .clickable {
+                                            if (settings.uiScaleUnlocked) {
+                                                android.widget.Toast.makeText(toastContext, "Developer options are already unlocked (Advanced)", android.widget.Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                logoTaps++
+                                                if (logoTaps >= 7) {
+                                                    logoTaps = 0
+                                                    onUpdateSettings { it.copy(uiScaleUnlocked = true) }
+                                                    android.widget.Toast.makeText(toastContext, "Developer options unlocked: UI scale is now in Advanced", android.widget.Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                )
                                 Column {
-                                    Text("AnyArena 1.5.1", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+                                    Text("AnyArena 1.6.0", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
                                     Text(
                                         "Landscape Game Hub, Shizuku UserService Display Engine & Floating Windows",
                                         style = MaterialTheme.typography.bodySmall,

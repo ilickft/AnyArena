@@ -118,7 +118,15 @@ class AlwaysOnSidebarController(
             }
         }
         observers += mainScope.launch {
-            database.dao().observePinnedWindowApps().collect { _pinned.value = it }
+            database.dao().observePinnedWindowApps().collect { list ->
+                // Uninstalled apps must disappear from the rail (and are unpinned for good).
+                val installed = list.filter { VideoApps.isInstalled(appContext, it.packageName) }
+                _pinned.value = installed
+                val gone = list.filter { g -> installed.none { it.packageName == g.packageName } }
+                if (gone.isNotEmpty()) {
+                    ioScope.launch { gone.forEach { database.dao().upsertGame(it.copy(isPinnedWindow = false)) } }
+                }
+            }
         }
         observers += mainScope.launch {
             database.dao().observeVisibleGames().collect { games ->
@@ -211,7 +219,7 @@ class AlwaysOnSidebarController(
     private fun ensureHandle() {
         if (handleView != null || !Settings.canDrawOverlays(appContext)) return
         val cfg = _settings.value
-        val density = appContext.resources.displayMetrics.density
+        val density = appContext.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val handleH = handleHeightPx(cfg, density)
         val touchW = (28f * density).roundToInt()
         val barW = (4f * density).roundToInt()
@@ -329,7 +337,7 @@ class AlwaysOnSidebarController(
     private fun repositionHandle(cfg: ArenaAppSettings) {
         val view = handleView ?: return
         val lp = handleLp ?: return
-        val density = appContext.resources.displayMetrics.density
+        val density = appContext.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val handleH = handleHeightPx(cfg, density)
         lp.height = handleH
         lp.gravity = Gravity.TOP or (if (cfg.sidebarRightSide) Gravity.END else Gravity.START)
@@ -499,7 +507,7 @@ class AlwaysOnSidebarController(
     // ---------------------------------------------------------------------------------------------
 
     private fun View.excludeGestures(stripWidthDp: Int? = null, dockedRight: Boolean = false) {
-        val density = resources.displayMetrics.density
+        val density = resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val apply = {
             if (width > 0 && height > 0) {
                 val maxH = (200f * density).roundToInt()
@@ -589,13 +597,8 @@ class AlwaysOnSidebarController(
         onTogglePin = { pkg, title, pin ->
             ioScope.launch {
                 val count = _pinned.value.size
-                when {
-                    pin && count >= 10 -> showBanner("Maximum of 10 apps reached")
-                    else -> {
-                        val next = (_pinned.value.maxOfOrNull { it.manualOrder } ?: -1) + 1
-                        pinApp(pkg, title, pin, next)
-                    }
-                }
+                val next = (_pinned.value.maxOfOrNull { it.manualOrder } ?: -1) + 1
+                pinApp(pkg, title, pin, next)
             }
         },
         onScreenshot = {

@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
@@ -49,6 +50,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -462,6 +464,8 @@ private fun FloatingAppsPicker(
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -475,14 +479,30 @@ private fun FloatingAppsPicker(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Floating apps", style = MaterialTheme.typography.titleMedium, color = colors.textPrimary)
-                Text("Up to 10 apps for the quick rail", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                Text("Add as many apps as you like", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+            }
+            IconButton(onClick = {
+                searching = !searching
+                if (!searching) query = ""
+            }) {
+                Icon(Icons.Default.Search, contentDescription = "Search apps", tint = if (searching) colors.accent else colors.textSecondary)
             }
             IconButton(onClick = onDone) {
                 Icon(Icons.Default.Check, contentDescription = "Done", tint = colors.accent)
             }
         }
+        if (searching) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search apps") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         val list = candidates
             .filter { !it.isGameCategory }
+            .filter { query.isBlank() || it.title.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true) }
             .sortedWith(compareByDescending<InstalledAppCandidate> { it.packageName in pinnedPackages }.thenBy { it.title.lowercase() })
         LazyColumn(
             modifier = Modifier.weight(1f),

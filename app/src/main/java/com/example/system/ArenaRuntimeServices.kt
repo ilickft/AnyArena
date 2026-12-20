@@ -569,6 +569,8 @@ class FloatingWindowController(
         // "Remember position" and "Remember size" are independent: whatever is not remembered comes from the preset.
         val savedRect = if (savedEntity?.floatingBoundsCsv.isNullOrBlank()) {
             parsedRect
+        } else if (!rememberPosition && !rememberSize) {
+            computePresetBounds(fallbackPreset, activityInfo)
         } else {
             val presetRect = computePresetBounds(fallbackPreset, activityInfo)
             val w = if (rememberSize) parsedRect.width() else presetRect.width()
@@ -1230,6 +1232,12 @@ class FloatingWindowController(
         }
     }
 
+    /** "L" while the display is landscape, "P" in portrait. */
+    private fun orientationTag(): String {
+        val b = (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).currentWindowMetrics.bounds
+        return if (b.width() > b.height()) "L" else "P"
+    }
+
     private fun parseSavedBoundsOrDefault(
         csv: String?,
         activityInfo: ActivityInfo?,
@@ -1237,7 +1245,11 @@ class FloatingWindowController(
     ): Pair<SnapPreset, Rect> {
         if (!csv.isNullOrBlank()) {
             val parts = csv.split(",")
-            if (parts.size == 5) {
+            // Saved window geometry from another screen orientation would put the window off-screen: ignore it.
+            if (parts.size == 6 && parts[5] != orientationTag()) {
+                return defaultPreset to computePresetBounds(defaultPreset, activityInfo)
+            }
+            if (parts.size == 5 || parts.size == 6) {
                 val preset = runCatching { SnapPreset.valueOf(parts[0]) }.getOrDefault(defaultPreset)
                 val l = parts[1].toIntOrNull()
                 val t = parts[2].toIntOrNull()
@@ -1266,7 +1278,7 @@ class FloatingWindowController(
         preset: SnapPreset,
         rect: Rect
     ) {
-        val csv = "${preset.name},${rect.left},${rect.top},${rect.right},${rect.bottom}"
+        val csv = "${preset.name},${rect.left},${rect.top},${rect.right},${rect.bottom},${orientationTag()}"
         val existing = database.dao().getGame(packageName)
         if (existing != null) {
             database.dao().upsertGame(existing.copy(floatingBoundsCsv = csv))
@@ -1378,6 +1390,13 @@ class FloatingWindowController(
         val session = changed ?: return
         if (session.windowMode != FloatingWindowMode.TASKBAR_FREEFORM) return
         if (session.isMinimized) {
+            // Remember where the window was so it reopens exactly there (when "remember position / size" is on).
+            controllerScope.launch {
+                persistAppBounds(
+                    session.packageName, session.title, session.preset,
+                    Rect(session.boundsLeft, session.boundsTop, session.boundsLeft + session.boundsWidth, session.boundsTop + session.boundsHeight)
+                )
+            }
             // Real freeform task must disappear too, otherwise the app stays visible next to its minimized bubble.
             if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
                 val screen = (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).currentWindowMetrics.bounds
@@ -1404,21 +1423,17 @@ class FloatingWindowController(
 
     fun closeWindow(packageName: String, activeGamePackage: String? = null) {
         val toRemove = _openWindows.value.filter { it.packageName == packageName }
-        toRemove.forEach { win ->
-            releaseVirtualDisplayForSession(win.id)
-        }
         _openWindows.value = _openWindows.value.filterNot { it.packageName == packageName }
         stopResizeWorker(packageName)
 
-        // If a native Taskbar freeform window was closed, move its task to background or close it and return focus to the active game
         controllerScope.launch {
-            if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
-                toRemove.forEach { win ->
-                    if (win.windowMode == FloatingWindowMode.TASKBAR_FREEFORM) {
-                        backend.runShell("am force-stop $packageName 2>/dev/null || true")
-                    }
-                }
+            // A released VirtualDisplay moves its tasks to the main display (the app would pop up fullscreen), so the
+            // app is stopped first and the display is released afterwards. Same for native freeform windows.
+            if (backend.state.value == ShizukuConnectionState.READY_BOUND && toRemove.isNotEmpty()) {
+                backend.runShell("am force-stop $packageName 2>/dev/null || true")
+                if (toRemove.any { it.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY }) delay(250L)
             }
+            toRemove.forEach { win -> releaseVirtualDisplayForSession(win.id) }
             if (!activeGamePackage.isNullOrBlank()) {
                 runCatching {
                     val launchIntent = context.packageManager.getLaunchIntentForPackage(activeGamePackage)?.apply {
@@ -1433,11 +1448,18 @@ class FloatingWindowController(
     }
 
     fun closeAllWindows() {
-        _openWindows.value.forEach { win ->
-            releaseVirtualDisplayForSession(win.id)
-            stopResizeWorker(win.packageName)
-        }
+        val all = _openWindows.value
         _openWindows.value = emptyList()
+        all.forEach { stopResizeWorker(it.packageName) }
+        controllerScope.launch {
+            if (backend.state.value == ShizukuConnectionState.READY_BOUND) {
+                all.filter { it.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY }.forEach {
+                    backend.runShell("am force-stop ${it.packageName} 2>/dev/null || true")
+                }
+                if (all.any { it.windowMode == FloatingWindowMode.VIRTUAL_DISPLAY }) delay(250L)
+            }
+            all.forEach { releaseVirtualDisplayForSession(it.id) }
+        }
     }
 }
 
@@ -1791,6 +1813,7 @@ class ArenaRuntimeGraph private constructor(context: Context) {
                 safetyNet.nativeWidth = cfg.nativeWidth
                 safetyNet.nativeHeight = cfg.nativeHeight
                 safetyNet.nativeDensity = cfg.nativeDensity
+                com.example.ui.theme.ArenaUiScale.factor = cfg.uiScale.factor
                 safetyNet.applyGameMode = cfg.applyGameModeOnLaunch
                 safetyNet.lockRotationToGame = cfg.lockRotationToGameOrientation
                 autoDetectGames = cfg.autoDetectLibraryGames

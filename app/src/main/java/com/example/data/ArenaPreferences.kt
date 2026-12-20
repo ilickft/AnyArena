@@ -26,6 +26,14 @@ enum class LibrarySortOrder { RECENT, PLAYTIME, AZ, MANUAL }
 /** Whether AnyArena draws its own header/handles on floating windows. AUTO hides them when Android desktop mode already provides a window header. */
 enum class OwnHeaderMode { AUTO, OFF, ON }
 
+/** Overall AnyArena UI scale (power users, unlocked by tapping the logo in About 7 times). */
+enum class UiScaleMode(val factor: Float, val label: String) {
+    SMALL(0.85f, "Small"),
+    NORMAL(1f, "Normal"),
+    LARGE(1.15f, "Large"),
+    VERY_LARGE(1.3f, "Very large")
+}
+
 /** NORMAL = MediaProjection recorder; SCRCPY = adb-style recorder that never interrupts other recordings / screen shares. */
 enum class RecorderMode { NORMAL, SCRCPY }
 
@@ -71,6 +79,8 @@ data class ArenaAppSettings(
     val recorderMode: RecorderMode = RecorderMode.NORMAL,
     /** Block the system back-swipe over the sidebar handle / panel (off by default). */
     val edgeGestureGuard: Boolean = false,
+    val uiScale: UiScaleMode = UiScaleMode.NORMAL,
+    val uiScaleUnlocked: Boolean = false,
     /** Blur whatever is behind every AnyArena window (launcher, settings, always-on toolbox). Android 12+. */
     val blurEverywhere: Boolean = false,
     /** Profile scope for apps without an explicit choice: false = per-app profile, true = global profile. */
@@ -89,8 +99,8 @@ data class ArenaAppSettings(
     val nativeDensity: Int = 0,
     /** Last floating-window apps (most recent first, max 4). */
     val recentWindowAppsCsv: String? = null,
-    val rememberWindowPosition: Boolean = true,
-    val rememberWindowSize: Boolean = true,
+    val rememberWindowPosition: Boolean = false,
+    val rememberWindowSize: Boolean = false,
     /** Ordered ids of the tools / widgets shown in the sidebar Tools tab; null = defaults. */
     val toolLayoutCsv: String? = null,
     /** Bit set = that launcher stat is hidden (see HomeStat). Hidden stats are not polled. */
@@ -160,6 +170,8 @@ class ArenaPreferences(private val context: Context) {
         val OWN_HEADER_MODE = stringPreferencesKey("own_header_mode")
         val REC_MODE = stringPreferencesKey("rec_mode")
         val EDGE_GESTURE_GUARD = booleanPreferencesKey("edge_gesture_guard")
+        val UI_SCALE = stringPreferencesKey("ui_scale")
+        val UI_SCALE_UNLOCKED = booleanPreferencesKey("ui_scale_unlocked")
         val BLUR_EVERYWHERE = booleanPreferencesKey("blur_everywhere")
         val DEFAULT_PROFILE_GLOBAL = booleanPreferencesKey("default_profile_global")
         val APPLY_GAME_MODE = booleanPreferencesKey("apply_game_mode")
@@ -237,10 +249,12 @@ class ArenaPreferences(private val context: Context) {
             homeStatsHiddenMask = prefs[Keys.HOME_STATS_HIDDEN] ?: 0,
             toolLayoutCsv = prefs[Keys.TOOL_LAYOUT],
             recentWindowAppsCsv = prefs[Keys.RECENT_WINDOW_APPS],
-            rememberWindowPosition = prefs[Keys.REMEMBER_WINDOW_POS] ?: true,
-            rememberWindowSize = prefs[Keys.REMEMBER_WINDOW_SIZE] ?: true,
+            rememberWindowPosition = prefs[Keys.REMEMBER_WINDOW_POS] ?: false,
+            rememberWindowSize = prefs[Keys.REMEMBER_WINDOW_SIZE] ?: false,
             recorderMode = runCatching { RecorderMode.valueOf(prefs[Keys.REC_MODE] ?: "NORMAL") }.getOrDefault(RecorderMode.NORMAL),
             edgeGestureGuard = prefs[Keys.EDGE_GESTURE_GUARD] ?: false,
+            uiScale = runCatching { UiScaleMode.valueOf(prefs[Keys.UI_SCALE] ?: "NORMAL") }.getOrDefault(UiScaleMode.NORMAL),
+            uiScaleUnlocked = prefs[Keys.UI_SCALE_UNLOCKED] ?: false,
             blurEverywhere = prefs[Keys.BLUR_EVERYWHERE] ?: false,
             defaultProfileGlobal = prefs[Keys.DEFAULT_PROFILE_GLOBAL] ?: false,
             applyGameModeOnLaunch = prefs[Keys.APPLY_GAME_MODE] ?: true,
@@ -344,6 +358,8 @@ class ArenaPreferences(private val context: Context) {
             prefs[Keys.OWN_HEADER_MODE] = updated.ownHeaderMode.name
             prefs[Keys.REC_MODE] = updated.recorderMode.name
             prefs[Keys.EDGE_GESTURE_GUARD] = updated.edgeGestureGuard
+            prefs[Keys.UI_SCALE] = updated.uiScale.name
+            prefs[Keys.UI_SCALE_UNLOCKED] = updated.uiScaleUnlocked
             prefs[Keys.BLUR_EVERYWHERE] = updated.blurEverywhere
             prefs[Keys.DEFAULT_PROFILE_GLOBAL] = updated.defaultProfileGlobal
             prefs[Keys.APPLY_GAME_MODE] = updated.applyGameModeOnLaunch

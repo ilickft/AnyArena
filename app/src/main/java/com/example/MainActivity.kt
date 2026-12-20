@@ -161,6 +161,7 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
     }
 
     val appContext = LocalContext.current
+    androidx.compose.runtime.SideEffect { com.example.ui.theme.ArenaUiScale.factor = settings.uiScale.factor }
     var launcherMode by rememberSaveable { mutableStateOf(LauncherMode.GAME) }
     var showVideoAppsDialog by remember { mutableStateOf(false) }
     val videoApps = remember(settings.videoAppsCsv, installedCandidates) {

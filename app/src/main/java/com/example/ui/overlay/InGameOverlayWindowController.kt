@@ -324,7 +324,12 @@ class InGameOverlayWindowController(
             }
             launch {
                 database.dao().observePinnedWindowApps().collect { list ->
-                    _pinnedApps.value = list
+                    val installed = list.filter { com.example.system.VideoApps.isInstalled(context, it.packageName) }
+                    _pinnedApps.value = installed
+                    val gone = list.filter { g -> installed.none { it.packageName == g.packageName } }
+                    if (gone.isNotEmpty()) {
+                        ioScope.launch { gone.forEach { database.dao().upsertGame(it.copy(isPinnedWindow = false)) } }
+                    }
                 }
             }
             launch {
@@ -521,7 +526,7 @@ class InGameOverlayWindowController(
         val sysInsets = metrics.windowInsets.getInsetsIgnoringVisibility(
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
         )
-        val density = context.resources.displayMetrics.density
+        val density = context.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val margin16Px = (16f * density).roundToInt()
 
         val realW = bounds.width().coerceAtLeast(640)
@@ -552,7 +557,7 @@ class InGameOverlayWindowController(
      * per screen edge, so the rect is centred on the window and limited to that height.
      */
     private fun View.excludeFromSystemGestures(stripWidthDp: Int? = null, dockedRight: Boolean = false) {
-        val density = resources.displayMetrics.density
+        val density = resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val apply = {
             if (width > 0 && height > 0) {
                 val maxH = (200f * density).roundToInt()
@@ -665,7 +670,7 @@ class InGameOverlayWindowController(
             removeFloatingWindowOverlay(id)
         }
 
-        val density = context.resources.displayMetrics.density
+        val density = context.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val metrics = windowManager.currentWindowMetrics
         val screenW = metrics.bounds.width().coerceAtLeast(640)
         val screenH = metrics.bounds.height().coerceAtLeast(360)
@@ -1117,7 +1122,7 @@ class InGameOverlayWindowController(
     private fun ensureHandleWindowAttached() {
         if (handleWindowView != null) return
         val cfg = _currentSettings.value
-        val density = context.resources.displayMetrics.density
+        val density = context.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val handleTouchW = (18f * density).roundToInt()
         val handleBarW = (5f * density).roundToInt()
         val handleH = (cfg.sidebarHandleHeightDp * density).roundToInt().coerceAtLeast((48f * density).roundToInt())
@@ -1318,7 +1323,7 @@ class InGameOverlayWindowController(
         val view = handleWindowView ?: return
         val lp = handleWindowLp ?: return
         if (_isHandleDragging.value) return
-        val density = context.resources.displayMetrics.density
+        val density = context.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val handleH = (cfg.sidebarHandleHeightDp * density).roundToInt().coerceAtLeast((48f * density).roundToInt())
         val (_, _, clampedY) = computeRealWindowGeometry(cfg.sidebarHandleYFraction, handleH)
 
@@ -1512,10 +1517,6 @@ class InGameOverlayWindowController(
                         onTogglePinnedWindowApp = { pkg, title, shouldPin ->
                             ioScope.launch {
                                 val currentPinnedCount = _pinnedApps.value.size
-                                if (shouldPin && currentPinnedCount >= 20) {
-                                    showPanelBanner("Maximum of 20 apps reached")
-                                    return@launch
-                                }
                                 if (!shouldPin && currentPinnedCount <= 1) {
                                     showPanelBanner("Keep at least 1 app in the floating window list")
                                     return@launch
@@ -1748,7 +1749,7 @@ class InGameOverlayWindowController(
         val lifecycleOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
         hudLifecycleOwner = lifecycleOwner
 
-        val density = context.resources.displayMetrics.density
+        val density = context.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
         val initialX = if (_activeProfile.value.centerOverlayEnabled) {
             (180f * density).roundToInt()
         } else {
@@ -1855,7 +1856,7 @@ class InGameOverlayWindowController(
         val lifecycleOwner = OverlayComposeLifecycleOwner().also { it.onCreateAndResume() }
         auxLifecycleOwner = lifecycleOwner
 
-        val density = context.resources.displayMetrics.density
+        val density = context.resources.displayMetrics.density * com.example.ui.theme.ArenaUiScale.factor
 
         val composeView = ComposeView(context).apply {
             setViewTreeLifecycleOwner(lifecycleOwner)

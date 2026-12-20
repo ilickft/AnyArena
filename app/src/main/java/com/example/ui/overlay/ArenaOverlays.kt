@@ -117,6 +117,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
 import com.example.R
 import com.example.data.FloatingWindowMode
 import com.example.data.GameEntity
@@ -2513,345 +2521,10 @@ private fun TaskbarFreeformControlPill(
     val motion = ArenaTheme.motion
     val density = LocalDensity.current
 
-    var showSnapFlyout by remember { mutableStateOf(false) }
-    var keepSnapComposed by remember { mutableStateOf(false) }
-    val snapMorphProgress = remember { Animatable(0f) }
-    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showMenu by remember { mutableStateOf(false) }
 
-    LaunchedEffect(showSnapFlyout) {
-        if (showSnapFlyout) {
-            keepSnapComposed = true
-            if (motion.reduceMotion) {
-                snapMorphProgress.animateTo(1f, tween(140))
-            } else {
-                snapMorphProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
-                )
-            }
-        } else if (keepSnapComposed) {
-            if (motion.reduceMotion) {
-                snapMorphProgress.animateTo(0f, tween(140))
-            } else {
-                snapMorphProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f)
-                )
-            }
-            keepSnapComposed = false
-            pendingAction?.let { act ->
-                pendingAction = null
-                act()
-            }
-        }
-    }
-
-    val pillWidthDp = with(density) { window.boundsWidth.toDp().coerceIn(220.dp, 440.dp) }
-
-    Column(
-        modifier = Modifier
-            .width(pillWidthDp)
-            .alpha(window.opacity)
-            .testTag("taskbar_freeform_pill_${window.packageName}")
-    ) {
-        GlassPanel(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(34.dp),
-            shape = ArenaTheme.shapes.pillShape,
-            softShadowElevation = 8.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(window.id) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            onDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
-                        }
-                    }
-                    .padding(horizontal = dimens.sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onFocusRealApp)
-                ) {
-                    AppIconAvatar(
-                        packageName = window.packageName,
-                        contentDescription = window.title,
-                        size = 18.dp
-                    )
-                    ArenaChipTag(text = "TASKBAR")
-                    Text(
-                        text = window.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showSnapFlyout = !showSnapFlyout },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CropFree,
-                            contentDescription = "Taskbar Window Sizes & Mode",
-                            tint = if (showSnapFlyout) colors.accent else colors.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onFocusRealApp,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenInNew,
-                            contentDescription = "Bring freeform window to front",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleMinimize,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Minimize,
-                            contentDescription = "Minimize to bubble",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close control bar",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        if (keepSnapComposed || snapMorphProgress.value > 0.005f) {
-            val p = snapMorphProgress.value
-            val clampedP = p.coerceIn(0f, 1.06f)
-            val startSize = 28.dp
-            val targetW = 248.dp
-            val targetH = 290.dp
-            val currentW = startSize + (targetW - startSize) * clampedP
-            val currentH = startSize + (targetH - startSize) * clampedP
-            val currentRadius = (14f + (24f - 14f) * p.coerceIn(0f, 1f)).dp
-            val rowsAlpha = ((p - 0.25f) / 0.50f).coerceIn(0f, 1f)
-
-            Spacer(modifier = Modifier.height(4.dp))
-            GlassPanel(
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .width(currentW)
-                    .heightIn(min = startSize, max = currentH),
-                shape = RoundedCornerShape(currentRadius),
-                softShadowElevation = 14.dp
-            ) {
-                if (rowsAlpha > 0.01f) {
-                    Column(
-                        modifier = Modifier
-                            .alpha(rowsAlpha)
-                            .verticalScroll(rememberScrollState())
-                            .padding(dimens.xs)
-                    ) {
-                        GlassDropdownSectionHeader("Taskbar Window Size Presets")
-                        SnapPreset.entries.forEach { preset ->
-                            GlassDropdownItem(
-                                title = preset.label,
-                                selected = window.preset == preset,
-                                onClick = {
-                                    pendingAction = { onSnapPreset(preset) }
-                                    showSnapFlyout = false
-                                }
-                            )
-                        }
-                        GlassInsetDivider()
-                        GlassDropdownItem(
-                            title = "Switch to Virtual Display Mode",
-                            selected = false,
-                            onClick = {
-                                pendingAction = onSwitchToVirtualDisplay
-                                showSnapFlyout = false
-                            }
-                        )
-                        GlassInsetDivider()
-                        Column(modifier = Modifier.padding(horizontal = dimens.sm, vertical = 4.dp)) {
-                            Text(
-                                text = "Bar Opacity ${(window.opacity * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary
-                            )
-                            Slider(
-                                value = window.opacity,
-                                onValueChange = onOpacityChange,
-                                valueRange = 0.45f..1.0f
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Curved white corner bracket resize handle for Taskbar Freeform & Virtual Display floating windows.
- * Hosted in its own touch-isolated 32.dp x 32.dp `TYPE_APPLICATION_OVERLAY` corner window
- * (for Taskbar Freeform mode) so the entire interior of the app remains touch-passthrough,
- * while dragging either bottom corner resizes the freeform window live.
- */
-@Composable
-fun TaskbarCornerResizeHandle(
-    isRightCorner: Boolean,
-    packageName: String,
-    onResizeDragBy: (Int, Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val colors = ArenaTheme.colors
-    val strokeColor = colors.textPrimary
-
-    Box(
-        modifier = modifier
-            .size(32.dp)
-            .pointerInput(isRightCorner, packageName) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    onResizeDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
-                }
-            }
-            .testTag(
-                if (isRightCorner) {
-                    "taskbar_corner_resize_right_$packageName"
-                } else {
-                    "taskbar_corner_resize_left_$packageName"
-                }
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val strokePx = 3.5.dp.toPx()
-            val inset = 4.dp.toPx()
-            val armLen = 17.dp.toPx()
-
-            val path = Path().apply {
-                if (isRightCorner) {
-                    // Bottom-right curved corner bracket
-                    moveTo(w - inset, h - inset - armLen)
-                    lineTo(w - inset, h - inset - 8.dp.toPx())
-                    quadraticTo(
-                        w - inset,
-                        h - inset,
-                        w - inset - 8.dp.toPx(),
-                        h - inset
-                    )
-                    lineTo(w - inset - armLen, h - inset)
-                } else {
-                    // Bottom-left curved corner bracket
-                    moveTo(inset, h - inset - armLen)
-                    lineTo(inset, h - inset - 8.dp.toPx())
-                    quadraticTo(
-                        inset,
-                        h - inset,
-                        inset + 8.dp.toPx(),
-                        h - inset
-                    )
-                    lineTo(inset + armLen, h - inset)
-                }
-            }
-
-            drawPath(
-                path = path,
-                color = strokeColor,
-                style = Stroke(
-                    width = strokePx,
-                    cap = StrokeCap.Round,
-                    join = StrokeJoin.Round
-                )
-            )
-        }
-    }
-}
-
-/**
- * In-Overlay Virtual Display Window Container (`FloatingWindowMode.VIRTUAL_DISPLAY`):
- * Renders a real Android `TextureView` connected to `DisplayManager.createVirtualDisplay`,
- * with top drag titlebar, Taskbar size presets, touch forwarding, corner resize handle,
- * and bottom mini navigation strip (Back, Re-project, Pop-out to Taskbar Freeform).
- */
-@Composable
-private fun VirtualDisplayWindowContainer(
-    window: FloatingWindowSession,
-    onDragBy: (Int, Int) -> Unit,
-    onResizeBy: (Int, Int) -> Unit,
-    onSnapPreset: (SnapPreset) -> Unit,
-    onSwitchToTaskbarFreeform: () -> Unit,
-    onToggleMinimize: () -> Unit,
-    onOpacityChange: (Float) -> Unit,
-    onClose: () -> Unit,
-    onAttachSurface: (Surface, Int, Int) -> Unit,
-    onResizeSurface: (Int, Int) -> Unit,
-    onDetachSurface: () -> Unit,
-    onForwardTouch: (MotionEvent, Float, Float, Long) -> Unit,
-    onSendBackKey: () -> Unit,
-    onRelaunchVirtualDisplay: () -> Unit
-) {
-    val colors = ArenaTheme.colors
-    val dimens = ArenaTheme.dimens
-    val motion = ArenaTheme.motion
-
-    var showSnapFlyout by remember { mutableStateOf(false) }
-    var keepSnapComposed by remember { mutableStateOf(false) }
-    val snapMorphProgress = remember { Animatable(0f) }
-    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    LaunchedEffect(showSnapFlyout) {
-        if (showSnapFlyout) {
-            keepSnapComposed = true
-            if (motion.reduceMotion) {
-                snapMorphProgress.animateTo(1f, tween(140))
-            } else {
-                snapMorphProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.75f, stiffness = 400f)
-                )
-            }
-        } else if (keepSnapComposed) {
-            if (motion.reduceMotion) {
-                snapMorphProgress.animateTo(0f, tween(140))
-            } else {
-                snapMorphProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f)
-                )
-            }
-            keepSnapComposed = false
-            pendingAction?.let { act ->
-                pendingAction = null
-                act()
-            }
-        }
-    }
-
+    // The app fills the whole window. A small handle (drag to move, tap for the compact menu) and a small corner
+    // grip float over the content, so no space is lost to title or navigation bars.
     GlassPanel(
         modifier = Modifier
             .fillMaxSize()
@@ -2861,287 +2534,171 @@ private fun VirtualDisplayWindowContainer(
         softShadowElevation = 12.dp
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // 1. Top Draggable Titlebar Chrome (36.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(36.dp)
-                        .background(colors.surfaceElevated)
-                        .pointerInput(window.id) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                onDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
-                            }
-                        }
-                        .padding(horizontal = dimens.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        AppIconAvatar(
-                            packageName = window.packageName,
-                            contentDescription = window.title,
-                            size = 18.dp
-                        )
-                        ArenaChipTag(
-                            text = if (window.virtualDisplayId > 0) "VD #${window.virtualDisplayId}" else "VIRTUAL"
-                        )
-                        Text(
-                            text = window.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(ArenaTheme.shapes.cardShape),
+                factory = { ctx ->
+                    var touchDownX = 0f
+                    var touchDownY = 0f
+                    var touchDownTime = 0L
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { showSnapFlyout = !showSnapFlyout },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CropFree,
-                                contentDescription = "Window Sizes & Mode",
-                                tint = if (showSnapFlyout) colors.accent else colors.textSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
+                    TextureView(ctx).apply {
+                        isOpaque = false
+                        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                st.setDefaultBufferSize(width.coerceAtLeast(240), height.coerceAtLeast(160))
+                                onAttachSurface(Surface(st), width, height)
+                            }
+
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                                st.setDefaultBufferSize(width.coerceAtLeast(240), height.coerceAtLeast(160))
+                                onResizeSurface(width, height)
+                            }
+
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                onDetachSurface()
+                                return true
+                            }
+
+                            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
                         }
-                        IconButton(
-                            onClick = onToggleMinimize,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Minimize,
-                                contentDescription = "Minimize to bubble",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close Virtual Display",
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(15.dp)
-                            )
+
+                        setOnTouchListener { _, event ->
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                touchDownX = event.x
+                                touchDownY = event.y
+                                touchDownTime = SystemClock.uptimeMillis()
+                                showMenu = false
+                            }
+                            onForwardTouch(event, touchDownX, touchDownY, touchDownTime)
+                            true
                         }
                     }
                 }
+            )
 
-                // 2. Live Android VirtualDisplay TextureView Surface
+            // Slim handle: drag to move the window, tap for the compact menu.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp)
+                    .width(64.dp)
+                    .height(22.dp)
+                    .clip(ArenaTheme.shapes.pillShape)
+                    .background(Color.Black.copy(alpha = 0.38f))
+                    .pointerInput(window.id) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                        }
+                    }
+                    .pointerInput(window.id) {
+                        detectTapGestures(onTap = { showMenu = !showMenu })
+                    }
+                    .testTag("vd_window_handle"),
+                contentAlignment = Alignment.Center
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .background(colors.background)
-                ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            var touchDownX = 0f
-                            var touchDownY = 0f
-                            var touchDownTime = 0L
-
-                            TextureView(ctx).apply {
-                                isOpaque = false
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    override fun onSurfaceTextureAvailable(
-                                        st: SurfaceTexture,
-                                        width: Int,
-                                        height: Int
-                                    ) {
-                                        st.setDefaultBufferSize(width.coerceAtLeast(240), height.coerceAtLeast(160))
-                                        onAttachSurface(Surface(st), width, height)
-                                    }
-
-                                    override fun onSurfaceTextureSizeChanged(
-                                        st: SurfaceTexture,
-                                        width: Int,
-                                        height: Int
-                                    ) {
-                                        st.setDefaultBufferSize(width.coerceAtLeast(240), height.coerceAtLeast(160))
-                                        onResizeSurface(width, height)
-                                    }
-
-                                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                        onDetachSurface()
-                                        return true
-                                    }
-
-                                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                                }
-
-                                setOnTouchListener { _, event ->
-                                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                                        touchDownX = event.x
-                                        touchDownY = event.y
-                                        touchDownTime = SystemClock.uptimeMillis()
-                                    }
-                                    onForwardTouch(event, touchDownX, touchDownY, touchDownTime)
-                                    true
-                                }
-                            }
-                        }
-                    )
-                }
-
-                // 3. Bottom Mini Navigation & Status Strip (32.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(32.dp)
-                        .background(colors.surfaceElevated)
-                        .padding(start = dimens.sm, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        IconButton(
-                            onClick = onSendBackKey,
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Virtual Display Back",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onRelaunchVirtualDisplay,
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Refresh,
-                                contentDescription = "Re-project app onto Virtual Display",
-                                tint = colors.textPrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = onSwitchToTaskbarFreeform,
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.OpenInNew,
-                                contentDescription = "Switch to Taskbar Freeform",
-                                tint = colors.accent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = window.virtualDisplayStatus.ifBlank { "VirtualDisplay ready" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 6.dp)
-                    )
-
-                    // Bottom-right corner resize drag handle
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(ArenaTheme.shapes.chipShape)
-                            .background(colors.surface)
-                            .pointerInput(window.id) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    onResizeBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CropFree,
-                            contentDescription = "Resize Virtual Display window",
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                }
+                        .width(30.dp)
+                        .height(4.dp)
+                        .clip(ArenaTheme.shapes.pillShape)
+                        .background(Color.White.copy(alpha = 0.75f))
+                )
             }
 
-            // Fluid Morphing Size Preset & Mode Platter
-            if (keepSnapComposed || snapMorphProgress.value > 0.005f) {
-                val p = snapMorphProgress.value
-                val clampedP = p.coerceIn(0f, 1.06f)
-                val startSize = 28.dp
-                val targetW = 244.dp
-                val targetH = 280.dp
-                val currentW = startSize + (targetW - startSize) * clampedP
-                val currentH = startSize + (targetH - startSize) * clampedP
-                val currentRadius = (14f + (24f - 14f) * p.coerceIn(0f, 1f)).dp
-                val rowsAlpha = ((p - 0.25f) / 0.50f).coerceIn(0f, 1f)
+            // Small resize grip in the bottom-right corner.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .size(24.dp)
+                    .clip(ArenaTheme.shapes.chipShape)
+                    .background(Color.Black.copy(alpha = 0.30f))
+                    .pointerInput(window.id) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onResizeBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CropFree,
+                    contentDescription = "Resize window",
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 38.dp, end = 12.dp)
-                        .zIndex(20f)
+            // Compact menu (frosted glass), like the OEM floating-window menus.
+            AnimatedVisibility(
+                visible = showMenu,
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.9f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)),
+                exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.9f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 34.dp)
+                    .zIndex(20f)
+            ) {
+                GlassPanel(
+                    modifier = Modifier.width(228.dp),
+                    shape = ArenaTheme.shapes.sheetShape,
+                    softShadowElevation = 14.dp
                 ) {
-                    GlassPanel(
-                        modifier = Modifier
-                            .width(currentW)
-                            .heightIn(min = startSize, max = currentH),
-                        shape = RoundedCornerShape(currentRadius),
-                        softShadowElevation = 14.dp
-                    ) {
-                        if (rowsAlpha > 0.01f) {
-                            Column(
-                                modifier = Modifier
-                                    .alpha(rowsAlpha)
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(dimens.xs)
-                            ) {
-                                GlassDropdownSectionHeader("Window Size Presets")
-                                SnapPreset.entries.forEach { preset ->
-                                    GlassDropdownItem(
-                                        title = preset.label,
-                                        selected = window.preset == preset,
-                                        onClick = {
-                                            pendingAction = { onSnapPreset(preset) }
-                                            showSnapFlyout = false
+                    Column(modifier = Modifier.padding(vertical = dimens.xs)) {
+                        VdMenuItem(Icons.Default.CropFree, "Full screen") {
+                            showMenu = false
+                            onSnapPreset(SnapPreset.MAXIMIZED)
+                        }
+                        VdMenuItem(Icons.Default.Minimize, "Minimize") {
+                            showMenu = false
+                            onToggleMinimize()
+                        }
+                        VdMenuItem(Icons.Default.Close, "Close") {
+                            showMenu = false
+                            onClose()
+                        }
+                        GlassInsetDivider()
+                        VdMenuItem(Icons.Default.OpenInNew, "Switch to freeform style") {
+                            showMenu = false
+                            onSwitchToTaskbarFreeform()
+                        }
+                        VdMenuItem(Icons.AutoMirrored.Filled.ArrowBack, "Back") { onSendBackKey() }
+                        VdMenuItem(Icons.Default.Refresh, "Re-project app") {
+                            showMenu = false
+                            onRelaunchVirtualDisplay()
+                        }
+                        GlassInsetDivider()
+                        Column(modifier = Modifier.padding(horizontal = dimens.md, vertical = 4.dp)) {
+                            Text(
+                                text = "Transparency ${(window.opacity * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary
+                            )
+                            Slider(
+                                value = window.opacity,
+                                onValueChange = onOpacityChange,
+                                valueRange = 0.45f..1.0f
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = dimens.sm, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(SnapPreset.PHONE_SIZE, SnapPreset.STANDARD, SnapPreset.LARGE, SnapPreset.LEFT_HALF, SnapPreset.RIGHT_HALF).forEach { preset ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(ArenaTheme.shapes.chipShape)
+                                        .clickable {
+                                            showMenu = false
+                                            onSnapPreset(preset)
                                         }
-                                    )
-                                }
-                                GlassInsetDivider()
-                                GlassDropdownItem(
-                                    title = "Switch to Taskbar Style (Freeform)",
-                                    selected = false,
-                                    onClick = {
-                                        pendingAction = onSwitchToTaskbarFreeform
-                                        showSnapFlyout = false
-                                    }
-                                )
-                                GlassInsetDivider()
-                                Column(modifier = Modifier.padding(horizontal = dimens.sm, vertical = 4.dp)) {
-                                    Text(
-                                        text = "Window Opacity ${(window.opacity * 100).toInt()}%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textSecondary
-                                    )
-                                    Slider(
-                                        value = window.opacity,
-                                        onValueChange = onOpacityChange,
-                                        valueRange = 0.45f..1.0f
-                                    )
+                                ) {
+                                    ArenaChipTag(text = preset.label.substringBefore(" ("))
                                 }
                             }
                         }
@@ -3149,6 +2706,22 @@ private fun VirtualDisplayWindowContainer(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun VdMenuItem(icon: ImageVector, label: String, onClick: () -> Unit) {
+    val colors = ArenaTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
     }
 }
 

@@ -83,6 +83,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -216,9 +218,15 @@ fun ArenaHomeScreen(
             .windowInsetsPadding(WindowInsets.systemBars)
             .testTag("arena_home_screen")
     ) {
+        // The launcher blurs while the profile sheet is open (Android 12+; no-op below).
+        val sheetBlur by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (activeProfileSheetPkg != null) 16.dp else 0.dp,
+            label = "profile_sheet_blur"
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .blur(sheetBlur)
                 .padding(horizontal = dimens.md, vertical = dimens.sm),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
@@ -708,6 +716,26 @@ fun ArenaHomeScreen(
                     )
                 }
             }
+        }
+
+        // Scrim behind the sheet: swallows every tap so nothing underneath (app banners, buttons) is triggered, and
+        // tapping outside the sheet closes it.
+        AnimatedVisibility(
+            visible = activeProfileSheetPkg != null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.scrim.copy(alpha = 0.28f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onOpenProfileSheet(null) }
+                    )
+                    .testTag("profile_sheet_scrim")
+            )
         }
 
         // 3. RIGHT-SIDE GLASS SHEET FOR PER-GAME PROFILE (Allowed Glass Surface per Addendum 5B)
