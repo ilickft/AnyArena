@@ -118,14 +118,16 @@ class AlwaysOnSidebarController(
             }
         }
         observers += mainScope.launch {
-            database.dao().observePinnedWindowApps().collect { list ->
-                // Uninstalled apps must disappear from the rail (and are unpinned for good).
-                val installed = list.filter { VideoApps.isInstalled(appContext, it.packageName) }
-                _pinned.value = installed
-                val gone = list.filter { g -> installed.none { it.packageName == g.packageName } }
-                if (gone.isNotEmpty()) {
-                    ioScope.launch { gone.forEach { database.dao().upsertGame(it.copy(isPinnedWindow = false)) } }
-                }
+            kotlinx.coroutines.flow.combine(
+                database.dao().observePinnedWindowApps(),
+                com.example.system.InstalledPackages.version
+            ) { list, _ -> list.filter { com.example.system.InstalledPackages.isInstalled(appContext, it.packageName) } }
+                .collect { _pinned.value = it }
+        }
+        observers += mainScope.launch {
+            com.example.system.InstalledPackages.version.collect {
+                videoCsvCache = "\u0000"
+                _candidates.value = emptyList() // rescanned the next time the panel opens
             }
         }
         observers += mainScope.launch {

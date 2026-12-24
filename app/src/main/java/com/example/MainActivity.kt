@@ -164,7 +164,8 @@ fun AnyArenaAppRoot(viewModel: ArenaViewModel) {
     androidx.compose.runtime.SideEffect { com.example.ui.theme.ArenaUiScale.factor = settings.uiScale.factor }
     var launcherMode by rememberSaveable { mutableStateOf(LauncherMode.GAME) }
     var showVideoAppsDialog by remember { mutableStateOf(false) }
-    val videoApps = remember(settings.videoAppsCsv, installedCandidates) {
+    val packagesVersion by com.example.system.InstalledPackages.version.collectAsStateWithLifecycle()
+    val videoApps = remember(settings.videoAppsCsv, installedCandidates, packagesVersion) {
         VideoApps.resolveItems(appContext, settings.videoAppsCsv)
     }
     // Premium frosted look: blur whatever is behind the AnyArena window (user preference, Android 12+).

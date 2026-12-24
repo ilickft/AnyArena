@@ -1796,6 +1796,7 @@ class ArenaRuntimeGraph private constructor(context: Context) {
     private var autoDetectGames = true
 
     init {
+        InstalledPackages.register(appContext)
         // Display size / density / rotation changes (wm size, font scale, fold, rotation): keep everything in place.
         val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
         displayManager.registerDisplayListener(object : android.hardware.display.DisplayManager.DisplayListener {

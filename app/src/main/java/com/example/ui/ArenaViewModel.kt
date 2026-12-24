@@ -154,8 +154,11 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
 
     val visibleGames: StateFlow<List<GameEntity>> = combine(
         dao.observeVisibleGames(),
-        settings
-    ) { list, cfg ->
+        settings,
+        com.example.system.InstalledPackages.version
+    ) { all, cfg, _ ->
+        // Uninstalled apps never show (their settings are kept in case they are reinstalled).
+        val list = all.filter { com.example.system.InstalledPackages.isInstalled(getApplication(), it.packageName) }
         when (cfg.sortOrder) {
             LibrarySortOrder.RECENT -> list.sortedByDescending { it.lastPlayedMs }
             LibrarySortOrder.PLAYTIME -> list.sortedByDescending { it.totalPlaytimeMinutes }
@@ -164,7 +167,10 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val allGames: StateFlow<List<GameEntity>> = dao.observeAllGames()
+    val allGames: StateFlow<List<GameEntity>> = combine(
+        dao.observeAllGames(),
+        com.example.system.InstalledPackages.version
+    ) { all, _ -> all.filter { com.example.system.InstalledPackages.isInstalled(getApplication(), it.packageName) } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val allProfiles: StateFlow<Map<String, ProfileEntity>> = dao.observeAllProfiles()
@@ -178,6 +184,14 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
     val currentNoteText: StateFlow<String> = _currentNoteText.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            com.example.system.InstalledPackages.version.collect {
+                // Drop uninstalled apps from the cached app picker list.
+                _installedApps.value = _installedApps.value.filter {
+                    com.example.system.InstalledPackages.isInstalled(getApplication(), it.packageName)
+                }
+            }
+        }
         graph.overlayController.ensureObservingSession()
         // Immediately start background permission verification during boot animation
         startBootPermissionVerification()
@@ -215,6 +229,8 @@ class ArenaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onMainActivityResumed() {
+        // Catches uninstalls that happened while the broadcast could not be delivered.
+        com.example.system.InstalledPackages.refresh()
         safetyNet.setAnyArenaInForeground(true)
         syncForegroundTelemetryLoop()
     }

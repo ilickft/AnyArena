@@ -323,12 +323,17 @@ class InGameOverlayWindowController(
                 }
             }
             launch {
-                database.dao().observePinnedWindowApps().collect { list ->
-                    val installed = list.filter { com.example.system.VideoApps.isInstalled(context, it.packageName) }
-                    _pinnedApps.value = installed
-                    val gone = list.filter { g -> installed.none { it.packageName == g.packageName } }
-                    if (gone.isNotEmpty()) {
-                        ioScope.launch { gone.forEach { database.dao().upsertGame(it.copy(isPinnedWindow = false)) } }
+                kotlinx.coroutines.flow.combine(
+                    database.dao().observePinnedWindowApps(),
+                    com.example.system.InstalledPackages.version
+                ) { list, _ -> list.filter { com.example.system.InstalledPackages.isInstalled(context, it.packageName) } }
+                    .collect { _pinnedApps.value = it }
+            }
+            launch {
+                com.example.system.InstalledPackages.version.collect {
+                    // Drop uninstalled apps from the cached windows-tray list.
+                    _helperApps.value = _helperApps.value.filter {
+                        com.example.system.InstalledPackages.isInstalled(context, it.packageName)
                     }
                 }
             }
