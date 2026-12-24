@@ -2518,9 +2518,96 @@ private fun TaskbarFreeformControlPill(
 ) {
     val colors = ArenaTheme.colors
     val dimens = ArenaTheme.dimens
-    val motion = ArenaTheme.motion
-    val density = LocalDensity.current
+    var showMenu by remember { mutableStateOf(false) }
 
+    GlassPanel(
+        modifier = Modifier.fillMaxSize().alpha(window.opacity).testTag("taskbar_freeform_pill_${window.packageName}"),
+        shape = ArenaTheme.shapes.pillShape,
+        softShadowElevation = 10.dp
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                        .pointerInput(window.id) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                onDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                            }
+                        }
+                        .clickable { showMenu = !showMenu },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        AppIconAvatar(packageName = window.packageName, contentDescription = window.title, size = 20.dp)
+                        Text(window.title, style = MaterialTheme.typography.labelSmall, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                IconButton(onClick = onFocusRealApp, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.CenterFocusStrong, contentDescription = "Focus app", tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = { showMenu = !showMenu }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Tune, contentDescription = "Window options", tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onToggleMinimize, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Minimize, contentDescription = "Minimize", tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = colors.textPrimary, modifier = Modifier.size(16.dp))
+                }
+            }
+            AnimatedVisibility(
+                visible = showMenu,
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f),
+                exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.92f),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 38.dp).zIndex(20f)
+            ) {
+                GlassPanel(modifier = Modifier.width(228.dp), shape = ArenaTheme.shapes.sheetShape, softShadowElevation = 14.dp) {
+                    Column(modifier = Modifier.padding(vertical = dimens.xs)) {
+                        VdMenuItem(Icons.Default.OpenInNew, "Switch to virtual display") { showMenu = false; onSwitchToVirtualDisplay() }
+                        VdMenuItem(Icons.Default.CenterFocusStrong, "Focus app") { showMenu = false; onFocusRealApp() }
+                        GlassInsetDivider()
+                        Column(modifier = Modifier.padding(horizontal = dimens.md, vertical = 4.dp)) {
+                            Text("Transparency ${(window.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            Slider(value = window.opacity, onValueChange = onOpacityChange, valueRange = 0.45f..1.0f)
+                        }
+                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = dimens.sm, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(SnapPreset.PHONE_SIZE, SnapPreset.STANDARD, SnapPreset.LARGE, SnapPreset.MAXIMIZED, SnapPreset.LEFT_HALF, SnapPreset.RIGHT_HALF).forEach { preset ->
+                                Box(modifier = Modifier.clip(ArenaTheme.shapes.chipShape).clickable { showMenu = false; onSnapPreset(preset) }) {
+                                    ArenaChipTag(text = preset.label.substringBefore(" ("))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VirtualDisplayWindowContainer(
+    window: FloatingWindowSession,
+    onDragBy: (Int, Int) -> Unit,
+    onResizeBy: (Int, Int) -> Unit,
+    onSnapPreset: (SnapPreset) -> Unit,
+    onSwitchToTaskbarFreeform: () -> Unit,
+    onToggleMinimize: () -> Unit,
+    onOpacityChange: (Float) -> Unit,
+    onClose: () -> Unit,
+    onAttachSurface: (Surface, Int, Int) -> Unit,
+    onResizeSurface: (Int, Int) -> Unit,
+    onDetachSurface: () -> Unit,
+    onForwardTouch: (MotionEvent, Float, Float, Long) -> Unit,
+    onSendBackKey: () -> Unit,
+    onRelaunchVirtualDisplay: () -> Unit
+) {
+    val colors = ArenaTheme.colors
+    val dimens = ArenaTheme.dimens
     var showMenu by remember { mutableStateOf(false) }
 
     // The app fills the whole window. A small handle (drag to move, tap for the compact menu) and a small corner
@@ -2722,6 +2809,40 @@ private fun VdMenuItem(icon: ImageVector, label: String, onClick: () -> Unit) {
     ) {
         Icon(icon, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(20.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.textPrimary)
+    }
+}
+
+@Composable
+fun TaskbarCornerResizeHandle(
+    isRightCorner: Boolean,
+    packageName: String,
+    onResizeDragBy: (Int, Int) -> Unit
+) {
+    val colors = ArenaTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(packageName, isRightCorner) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    onResizeDragBy(dragAmount.x.roundToInt(), dragAmount.y.roundToInt())
+                }
+            }
+            .testTag("taskbar_resize_${if (isRightCorner) "right" else "left"}_$packageName"),
+        contentAlignment = if (isRightCorner) Alignment.BottomEnd else Alignment.BottomStart
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 2.dp.toPx()
+            val length = size.width * 0.48f
+            val color = colors.accent.copy(alpha = 0.9f)
+            if (isRightCorner) {
+                drawLine(color, androidx.compose.ui.geometry.Offset(size.width - length, size.height), androidx.compose.ui.geometry.Offset(size.width, size.height - length), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(color, androidx.compose.ui.geometry.Offset(size.width - length * 0.55f, size.height), androidx.compose.ui.geometry.Offset(size.width, size.height - length * 0.55f), strokeWidth = stroke, cap = StrokeCap.Round)
+            } else {
+                drawLine(color, androidx.compose.ui.geometry.Offset(length, size.height), androidx.compose.ui.geometry.Offset(0f, size.height - length), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(color, androidx.compose.ui.geometry.Offset(length * 0.55f, size.height), androidx.compose.ui.geometry.Offset(0f, size.height - length * 0.55f), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+        }
     }
 }
 

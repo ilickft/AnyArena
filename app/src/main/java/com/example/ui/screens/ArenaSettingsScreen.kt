@@ -63,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -668,7 +669,10 @@ fun ArenaSettingsScreen(
                         }
                         GlassInsetDivider()
 
-                        val desktopModeOn = remember { com.example.system.DesktopModeDetector.isDesktopModeOn(androidx.compose.ui.platform.LocalContext.current) }
+                        val context = LocalContext.current
+                        val desktopModeOn = remember(context) {
+                            com.example.system.DesktopModeDetector.isDesktopModeOn(context)
+                        }
                         if (desktopModeOn) {
                             Text(
                                 text = "Virtual display is unavailable while Force desktop mode is on. Turn off Force desktop mode in Developer options to use it.",
